@@ -9,10 +9,10 @@
         "CS",
         "Stanford"
       ],
-      "modified": "2026-11-18T17:08:56.146Z",
+      "modified": "2026-11-22T07:18:11.584Z",
       "featured": false,
       "description": "Locally weighted Reg  & Logistic Reg",
-      "sha256": "0179361dd07c11870d6de225c17c198984f88f04f46fd587c7fdf28684b365e7"
+      "sha256": "70ba45f277db937b9220b359233018a7838b47c2d088c74ec98d4c18c93c5694"
     },
     {
       "path": "10 Courses/CS229/CS229 Lecture2.md",
@@ -109,6 +109,7 @@
   "assets": [
     "Pasted image 20261007141336.png",
     "Pasted image 20261007141901.png",
-    "Pasted image 20261009134610.png"
+    "Pasted image 20261009134610.png",
+    "Pasted image 20261119012443.png"
   ]
 }
