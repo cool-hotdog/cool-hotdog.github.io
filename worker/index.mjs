@@ -8,6 +8,8 @@ export class PracticeRoom extends DurableObject {
     ctx.blockConcurrencyWhile(async () => {
       this.app = createApp({
         apiKey: env.PRACTICE_API_KEY,
+        bankToken: env.BANK_TOKEN,
+        sql: (query, ...values) => ctx.storage.sql.exec(query, ...values).toArray(),
         baseUrl: env.BASE_URL || undefined,
         dailyTokens: Number(env.DAILY_TOKENS) || undefined,
         spent: await ctx.storage.get('spent'),
@@ -17,9 +19,12 @@ export class PracticeRoom extends DurableObject {
   }
 
   async fetch(request) {
+    const url = new URL(request.url);
     const out = await this.app.handle({
       method: request.method,
-      path: new URL(request.url).pathname,
+      path: url.pathname,
+      query: url.searchParams,
+      authorization: request.headers.get('authorization'),
       origin: request.headers.get('origin'),
       ip: request.headers.get('cf-connecting-ip') || 'unknown',
       readBody: async () => {

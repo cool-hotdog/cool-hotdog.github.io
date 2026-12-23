@@ -1,0 +1,41 @@
+# 题目存档
+
+`/practice/` 出的题通过核验后自动入库，存在 Worker 的 Durable Object（SQLite）里，重新部署不会丢。没通过核验的不存；不是本服务出的题也不存。代码在 `server/bank.mjs`。
+
+## 字段
+
+| 字段 | 内容 | 谁填 |
+| --- | --- | --- |
+| `difficulty` | 1–5 星 | 复核模型 |
+| `category` | 题目分类（领域），与金科题库平台的 18 个分类一致；都不沾边时是实际学科名，上传前要改 | 复核模型 |
+| `tags` | 1–3 个考点 + 领域 | 复核模型 |
+| `material` | 所传 PDF 的类型：课件 / 往年题 / 教材 / 其他 | 复核模型 |
+| `sourceType`、`sourceLabel` | 平台的题目来源类型（`000` 自主出题、`100` 教科书无答案、`110` 教科书有答案、`010` 公开题库、`001` 教师题库）和来源说明 | 入库时为空，上传题库时填 |
+| `level` | 低阶 / 高阶 / 混合 | 出题设置 |
+| `topic` `stem` `options` `summary` `pages` `refs` | 题目本身；每个选项带对错和解析 | 出题模型 |
+
+模型给的标签缺失或越界时该字段为空，题目照样入库。
+
+## 配置
+
+在 Cloudflare 后台该 Worker 的「设置 → 变量和机密」添加运行时密钥 `BANK_TOKEN`（自己定一串长随机字符）。没配时照常入库，只是读不出来。`/health` 的 `bankSet` 显示是否配好。口令不要写进网页或仓库。
+
+## 调用
+
+```bash
+API=https://cool-hotdog-github-io.jamesliang2007.workers.dev/api/bank
+AUTH="Authorization: Bearer $BANK_TOKEN"
+
+curl -H "$AUTH" "$API?limit=200"                                   # 按入库顺序，每页最多 200
+curl -H "$AUTH" "$API?after=200"                                   # 下一页：after 填上一页返回的 next
+curl -H "$AUTH" -G "$API" --data-urlencode "tag=贝叶斯公式" -d difficulty=4
+curl -H "$AUTH" "$API?sourced=0"                                   # 还没填来源的
+curl -H "$AUTH" "$API/<id>"                                        # 单题
+curl -H "$AUTH" -X PATCH "$API/<id>" -d '{"sourceType":"010","sourceLabel":"某校 2023 期末"}'
+```
+
+筛选参数：`category` `difficulty` `level` `material` `tag` `sourceType` `sourced`，可叠加。`PATCH` 可改 `difficulty` `category` `tags` `sourceType` `sourceLabel`。
+
+## 前端可选改动
+
+`verify` 任务可以多传 `refs`（形如 `[{ "file": "lec04.pdf", "page": 7 }]`，最多 6 条），题目就会记下出自哪个文件第几页，文件名也会帮模型判断 `material`。不传也能入库。

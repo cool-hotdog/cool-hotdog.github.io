@@ -1,6 +1,7 @@
 // 课件练习后端的核心：与运行环境无关，Node（practice-server.mjs）和 Cloudflare Worker（worker/）共用。
 // 提示词在服务端拼，浏览器只能传页面图片和出题参数。出题、核验耗时长，做成任务 + 轮询；没人再来取结果的任务自动中止。
 import * as core from '../site/assets/practice/core.js';
+import { createBank, labelPrompt, readLabels } from './bank.mjs';
 
 export const MAX_BODY = 6 * 1024 * 1024;
 
@@ -28,16 +29,31 @@ function checkPages(pages, max) {
   }
 }
 
+function parseBody(raw) {
+  try { return JSON.parse(raw); } catch { throw new Bad('不是 JSON'); }
+}
+
 const pageParts = pages => pages.flatMap(p => [
   { type: 'text', text: `【第 ${p.no} 页】` },
   { type: 'image_url', image_url: { url: p.image } },
 ]);
 
-export function createApp({ apiKey, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
+// 只认服务端自己出过的题，免得有人借核验接口往题库里塞东西
+const fingerprint = q => JSON.stringify([q.stem, q.options.map(o => [o.content, o.isCorrect, o.explanation])]);
+
+async function sameSecret(a, b) {
+  const digest = async s => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))).join();
+  return await digest(a) === await digest(b);
+}
+
+export function createApp({ apiKey, sql, bankToken, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
   dailyTokens = 1_500_000, hourlyPerIp = 200, maxJobs = 60, idleMs = 180000, spent: saved, onSpend = () => {}, fetch, wait }) {
   const key = String(apiKey || '').trim(); // 后台粘贴密钥容易带上空格或换行
   const call = core.createClient({ baseUrl, apiKey: key, roles: ROLES, fetch, wait });
   const highCall = core.createClient({ baseUrl, apiKey: key, roles: { ...ROLES, gen: { ...ROLES.gen, max_tokens: 8000 } }, fetch, wait });
+  const bank = sql && createBank(sql);
+  const bankKey = String(bankToken || '').trim();
+  const made = new Map(); // 出过、还没入库的题：指纹 → { question, at }
   const jobs = new Map();
   const hits = new Map();
   const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -63,29 +79,41 @@ export function createApp({ apiKey, baseUrl = 'https://finlab.pku.edu.cn/compute
         const reply = await (level === '高阶' ? highCall : call)('gen', [...pageParts(pages), { type: 'text', text: core.genPrompt(n, level, avoid) }], options);
         const valid = new Set(pages.map(p => p.no));
         const questions = (Array.isArray(reply.questions) ? reply.questions : []).filter(q => !core.checkShape(q, valid));
-        return {
-          questions: questions.map(q => ({
-            topic: String(q.topic || '').slice(0, 60), summary: String(q.summary || ''), stem: String(q.stem), pages: q.pages,
-            options: core.shuffled(q.options).map(o => ({ id: o.id, content: String(o.content), isCorrect: o.isCorrect, explanation: String(o.explanation) })),
-          })),
-        };
+        const out = questions.map(q => ({
+          topic: String(q.topic || '').slice(0, 60), summary: String(q.summary || ''), stem: String(q.stem), pages: q.pages,
+          options: core.shuffled(q.options).map(o => ({ id: o.id, content: String(o.content), isCorrect: o.isCorrect, explanation: String(o.explanation) })),
+        }));
+        if (bank) for (const question of out) made.set(fingerprint(question), { question, at: Date.now() });
+        return { questions: out };
       };
     },
-    async verify({ level, question: q, pages }, options) {
+    async verify({ level, question: q, pages, refs = [] }, options) {
       need(['低阶', '高阶', '混合'].includes(level), '层级不对');
       need(text(q?.stem, 4000), '题干不对');
       need(Array.isArray(q.options) && q.options.map(o => o?.id).join('') === core.LETTERS
         && q.options.every(o => text(o.content, 2000) && text(o.explanation, 4000) && typeof o.isCorrect === 'boolean'), '选项不对');
       checkPages(pages, 6);
+      need(Array.isArray(refs) && refs.length <= 6 && refs.every(r => text(r?.file, 200) && Number.isInteger(r.page)), '课件出处不对');
+      const files = [...new Set(refs.map(r => r.file))];
       return async () => {
         const [blind, review] = await Promise.all([
           call('blind', core.blindPrompt(core.publicText(q, q.options, false)), options),
-          call('review', [...pageParts(pages), { type: 'text', text: core.reviewPrompt(core.publicText(q, q.options, true), level) }], options),
+          call('review', [...pageParts(pages), { type: 'text', text: core.reviewPrompt(core.publicText(q, q.options, true), level) + (bank ? labelPrompt(files) : '') }], options),
         ]);
-        return { bad: core.judge(q.options, blind, review, level) };
+        const bad = core.judge(q.options, blind, review, level);
+        if (!bad.length) store(level, q, review.labels, refs.map(r => ({ file: r.file, page: r.page })));
+        return { bad };
       };
     },
   };
+
+  function store(level, q, labels, refs) {
+    const key = fingerprint(q), entry = made.get(key);
+    if (!entry) return;
+    made.delete(key); // 同一题只入库一次
+    try { bank.add({ level, question: entry.question, labels: readLabels(labels), refs }); }
+    catch (error) { console.error('题目入库失败', error); } // 不影响同学做题
+  }
 
   function limitIp(ip) {
     const now = Date.now();
@@ -129,11 +157,26 @@ export function createApp({ apiKey, baseUrl = 'https://finlab.pku.edu.cn/compute
       if (Date.now() - job.seen > idleMs) { job.controller.abort(); jobs.delete(id); }
     }
     for (const [ip, list] of hits) if (!list.some(t => Date.now() - t < 3600000)) hits.delete(ip);
+    for (const [key, entry] of made) if (Date.now() - entry.at > 3600000) made.delete(key);
     if (!jobs.size) close();
   }
 
+  // 题库接口给自己的脚本用，凭 BANK_TOKEN 访问，不看来源
+  async function handleBank({ method, path, query, authorization, readBody }) {
+    if (!bank || !bankKey) throw new Bad('题库没有配置访问口令', 503);
+    if (!await sameSecret(String(authorization || ''), 'Bearer ' + bankKey)) throw new Bad('口令不对', 401);
+    if (path === '/api/bank' && method === 'GET') return bank.list(query);
+    const id = path.match(/^\/api\/bank\/([0-9a-f-]{36})$/)?.[1];
+    if (!id || !bank.get(id)) throw new Bad('题目不存在', 404);
+    if (method === 'PATCH') {
+      const problem = bank.update(id, parseBody(await readBody()));
+      if (problem) throw new Bad(problem);
+    } else if (method !== 'GET') throw new Bad('不支持的操作', 405);
+    return bank.get(id);
+  }
+
   /** readBody() 返回请求体字符串，超过 MAX_BODY 时应抛 tooLarge()。 */
-  async function handle({ method, path, origin, ip, readBody }) {
+  async function handle({ method, path, query = new URLSearchParams(), origin, authorization, ip, readBody }) {
     const allowed = origins.includes(origin);
     const send = (status, data) => ({
       status,
@@ -144,14 +187,12 @@ export function createApp({ apiKey, baseUrl = 'https://finlab.pku.edu.cn/compute
       body: status === 204 ? null : JSON.stringify(data),
     });
     try {
-      if (path === '/health') return send(200, { ok: true, keySet: Boolean(key) });
+      if (path === '/health') return send(200, { ok: true, keySet: Boolean(key), bankSet: Boolean(bank && bankKey) });
+      if (path === '/api/bank' || path.startsWith('/api/bank/')) return send(200, await handleBank({ method, path, query, authorization, readBody }));
       if (!allowed) return send(403, { error: '来源不允许' });
       if (method === 'OPTIONS') return send(204);
       if (method === 'POST' && path === '/api/jobs') {
-        const raw = await readBody();
-        let body;
-        try { body = JSON.parse(raw); } catch { throw new Bad('不是 JSON'); }
-        return send(200, await createJob(ip, body));
+        return send(200, await createJob(ip, parseBody(await readBody())));
       }
       const id = path.match(/^\/api\/jobs\/([0-9a-f-]{36})$/)?.[1];
       const job = id && jobs.get(id);

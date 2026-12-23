@@ -2,14 +2,16 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { createApp, MAX_BODY, tooLarge } from './app.mjs';
 
-export function createServer({ stateFile, ...options }) {
+export function createServer({ stateFile, bankFile = ':memory:', ...options }) {
   let spent;
   if (stateFile) try { spent = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* 首次启动 */ }
   const onSpend = stateFile ? value => fs.writeFile(stateFile, JSON.stringify(value), () => {}) : undefined;
-  const app = createApp({ spent, onSpend, ...options });
+  const db = new DatabaseSync(bankFile);
+  const app = createApp({ spent, onSpend, sql: (query, ...values) => db.prepare(query).all(...values), ...options });
 
   const server = http.createServer(async (req, res) => {
     const readBody = async () => {
@@ -23,11 +25,14 @@ export function createServer({ stateFile, ...options }) {
       return Buffer.concat(chunks).toString('utf8');
     };
     const ip = String(req.headers['cf-connecting-ip'] || req.socket.remoteAddress);
-    const out = await app.handle({ method: req.method, path: req.url, origin: req.headers.origin, ip, readBody });
+    const url = new URL(req.url, 'http://localhost');
+    const out = await app.handle({
+      method: req.method, path: url.pathname, query: url.searchParams, origin: req.headers.origin, authorization: req.headers.authorization, ip, readBody,
+    });
     res.writeHead(out.status, out.headers);
     res.end(out.body ?? undefined);
   });
-  server.on('close', app.close);
+  server.on('close', () => { app.close(); db.close(); });
   return server;
 }
 
@@ -35,9 +40,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
   const apiKey = process.env.PRACTICE_API_KEY;
   if (!apiKey) throw new Error('缺少环境变量 PRACTICE_API_KEY');
   const port = Number(process.env.PRACTICE_PORT) || 8787;
+  const dir = process.env.STATE_DIRECTORY;
   createServer({
     apiKey,
+    bankToken: process.env.BANK_TOKEN,
+    bankFile: dir && path.join(dir, 'bank.sqlite'),
     dailyTokens: Number(process.env.PRACTICE_DAILY_TOKENS) || undefined,
-    stateFile: process.env.STATE_DIRECTORY && path.join(process.env.STATE_DIRECTORY, 'usage.json'),
+    stateFile: dir && path.join(dir, 'usage.json'),
   }).listen(port, '127.0.0.1', () => console.log('课件练习后端监听 127.0.0.1:' + port));
 }
