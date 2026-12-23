@@ -20,6 +20,7 @@ class Bad extends Error {
 }
 
 const need = (ok, message) => { if (!ok) throw new Bad(message); };
+const isId = value => typeof value === 'string' && /^[0-9a-f-]{36}$/.test(value);
 const text = (value, max) => typeof value === 'string' && value.length > 0 && value.length <= max;
 
 function checkPages(pages, max) {
@@ -39,9 +40,6 @@ const pageParts = (pages, kind) => pages.flatMap(p => [
   { type: 'image_url', image_url: { url: p.image } },
 ]);
 
-// 只认服务端自己出过的题，免得有人借核验接口往题库里塞东西
-const fingerprint = q => JSON.stringify([q.stem, q.options.map(o => [o.content, o.isCorrect, o.explanation])]);
-
 async function sameSecret(a, b) {
   const digest = async s => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))).join();
   return await digest(a) === await digest(b);
@@ -58,7 +56,7 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
   const layoutHits = new Map(); // IP → 最近一小时识别版面的时间，和出题任务分开计
   const bank = sql && createBank(sql);
   const bankKey = String(bankToken || '').trim();
-  const made = new Map(); // 出过、还没入库的题：指纹 → { question, at }
+  const made = new Map(); // 服务端出过的题：编号 → { question, topic, level, kind, at }
   const jobs = new Map();
   const hits = new Map();
   const passed = new Map(); // IP → 最近一小时通过核验的时间
@@ -81,37 +79,47 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
       need(core.KINDS.includes(kind), '资料类型不对');
       need(['低阶', '高阶', '混合'].includes(level), '层级不对');
       need(Number.isInteger(n) && n >= 1 && n <= 4, '题量不对');
-      need(Array.isArray(avoid) && avoid.length <= 30 && avoid.every(t => text(t, 60)), '考点列表不对');
+      need(Array.isArray(avoid) && avoid.length <= 30 && avoid.every(isId), '已出题目编号不对');
       checkPages(pages, core.PAGES_PER_CHUNK);
+      const topics = avoid.map(id => made.get(id)?.topic).filter(Boolean);
       return async () => {
-        const reply = await (level === '高阶' ? highCall : call)('gen', [...pageParts(pages, kind), { type: 'text', text: core.genPrompt(n, level, avoid, kind) }], options);
+        const reply = await (level === '高阶' ? highCall : call)('gen', [...pageParts(pages, kind), { type: 'text', text: core.genPrompt(n, level, topics, kind) }], options);
         const valid = new Set(pages.map(p => p.no));
         const questions = (Array.isArray(reply.questions) ? reply.questions : []).filter(q => !core.checkShape(q, valid));
-        const out = questions.map(q => ({
-          topic: String(q.topic || '').slice(0, 60), summary: String(q.summary || ''), stem: String(q.stem), pages: q.pages,
-          options: core.shuffled(q.options).map(o => ({ id: o.id, content: String(o.content), isCorrect: o.isCorrect, explanation: String(o.explanation) })),
-        }));
-        if (bank) for (const question of out) made.set(fingerprint(question), { question, at: Date.now() });
+        const out = [];
+        for (const q of questions) {
+          const id = crypto.randomUUID();
+          const pageList = [...new Set(q.pages)].sort((a, b) => a - b).slice(0, 6);
+          const question = {
+            topic: String(q.topic || '').slice(0, 60), summary: String(q.summary || ''), stem: String(q.stem), pages: pageList,
+            options: core.shuffled(q.options).map(o => ({ id: o.id, content: String(o.content), isCorrect: o.isCorrect, explanation: String(o.explanation) })),
+          };
+          made.set(id, { question, topic: question.topic, level, kind, at: Date.now() });
+          out.push({ id, pages: pageList });
+        }
         return { questions: out };
       };
     },
-    async verify({ level, question: q, pages, refs = [], kind = 'slides' }, options) {
-      need(core.KINDS.includes(kind), '资料类型不对');
-      need(['低阶', '高阶', '混合'].includes(level), '层级不对');
-      need(text(q?.stem, 4000), '题干不对');
-      need(Array.isArray(q.options) && q.options.map(o => o?.id).join('') === core.LETTERS
-        && q.options.every(o => text(o.content, 2000) && text(o.explanation, 4000) && typeof o.isCorrect === 'boolean'), '选项不对');
+    async verify({ id, pages, refs = [] }, options) {
+      need(isId(id), '页面版本太旧，请刷新后再试');
       checkPages(pages, 6);
-      need(Array.isArray(refs) && refs.length <= 6 && refs.every(r => text(r?.file, 200) && Number.isInteger(r.page)), '课件出处不对');
+      need(Array.isArray(refs) && refs.length <= 6 && refs.every(r => text(r?.file, 200) && Number.isInteger(r?.page)), '课件出处不对');
+      const entry = made.get(id);
+      const q = entry?.question;
+      if (!q) throw new Bad('题目不存在或已过期', 404);
+      need(pages.map(p => p.no).sort((a, b) => a - b).join() === q.pages.join(), '页面与题目不符');
+      const { level, kind } = entry;
       const files = [...new Set(refs.map(r => r.file))];
       return async () => {
+        if (!entry.question) throw new Bad('题目不存在或已过期', 404); // 同时提交的另一次核验抢先了
+        entry.question = null; // 认领：每题只核验一次，免得反复试到通过
         const [blind, review] = await Promise.all([
           call('blind', core.blindPrompt(core.publicText(q, q.options, false)), options),
           call('review', [...pageParts(pages, kind), { type: 'text', text: core.reviewPrompt(core.publicText(q, q.options, true), level, kind) + (bank ? labelPrompt(files) : '') }], options),
         ]);
         const bad = core.judge(q.options, blind, review, level);
         if (!bad.length) store(level, q, review.labels, refs.map(r => ({ file: r.file, page: r.page })));
-        return { bad };
+        return bad.length ? { bad } : { bad, question: q }; // 通过才给题目内容
       };
     },
     // 扫描页的版面识别，不花出题额度
@@ -122,11 +130,9 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
     },
   };
 
-  function store(level, q, labels, refs) {
-    const key = fingerprint(q), entry = made.get(key);
-    if (!entry) return;
-    made.delete(key); // 同一题只入库一次
-    try { bank.add({ level, question: entry.question, labels: readLabels(labels), refs }); }
+  function store(level, question, labels, refs) {
+    if (!bank) return;
+    try { bank.add({ level, question, labels: readLabels(labels), refs }); }
     catch (error) { console.error('题目入库失败', error); } // 不影响同学做题
   }
 

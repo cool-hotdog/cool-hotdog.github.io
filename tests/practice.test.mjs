@@ -111,6 +111,7 @@ test('server builds prompts itself, keeps the key private and enforces limits', 
       state = await (await fetch(`${base}/api/jobs/${id}`, { headers: { origin } })).json();
     }
     assert.equal(state.result.questions.length, 1);
+    assert.deepEqual(Object.keys(state.result.questions[0]).sort(), ['id', 'pages']); // 核验前不给题目内容
     assert.equal(sent[0].headers.authorization, 'Bearer sk-secret');
     assert.doesNotMatch(sent[0].body, /ignore me/);
     assert.doesNotMatch(JSON.stringify(state), /sk-secret/);
@@ -120,13 +121,17 @@ test('server builds prompts itself, keeps the key private and enforces limits', 
 
 test('each IP gets at most hourlyQuestions passed questions per hour', async () => {
   const opts = [...'ABCDE'].map(id => ({ id, content: 'c' + id, isCorrect: id === 'A', explanation: 'e' }));
-  const review = { options: opts.map(o => ({ id: o.id, truth: o.isCorrect, explanation_ok: true, steps: 1 })), self_contained: true, ambiguous: false, redundant: false, trivial: false };
-  const model = async (url, init) => { await new Promise(r => setTimeout(r, 100)); return reply(200, { choices: [{ message: { content: JSON.stringify(JSON.parse(init.body).model.startsWith('deepseek') ? { selected: ['A'], ambiguity: '' } : review) } }] }); };
+  const reviewFor = body => {
+    const right = /([A-E])\. cA/.exec(JSON.parse(body).messages[0].content.at(-1).text)[1]; // 选项会被打乱
+    return review({ options: opts.map(o => ({ id: o.id, truth: o.id === right, explanation_ok: true, steps: 1 })) });
+  };
+  const model = async (url, init) => { await new Promise(r => setTimeout(r, 100)); return reply(200, { choices: [{ message: { content: JSON.stringify(JSON.parse(init.body).thinking.type === 'disabled' ? { questions: Array(4).fill({ topic: 't', summary: 's', stem: '题', pages: [1], options: opts }) } : JSON.parse(init.body).model.startsWith('deepseek') ? { selected: [/([A-E])\. cA/.exec(JSON.parse(init.body).messages[0].content)[1]], ambiguity: '' } : reviewFor(init.body)) } }] }); };
   const server = createServer({ apiKey: 'k', fetch: model, wait: 1, hourlyQuestions: 2 });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const headers = { origin: 'https://cool-hotdog.github.io' };
-  const post = () => fetch(base + '/api/jobs', { method: 'POST', headers, body: JSON.stringify({ type: 'verify', level: '低阶', question: { stem: '题', options: opts }, pages: [{ no: 1, image: 'data:image/jpeg;base64,AAAA' }] }) });
+  const post = body => fetch(base + '/api/jobs', { method: 'POST', headers, body: JSON.stringify({ pages: [{ no: 1, image: 'data:image/jpeg;base64,AAAA' }], ...body }) });
+  const verify = q => post({ type: 'verify', id: q.id });
   const result = async id => {
     for (;;) {
       const state = await (await fetch(`${base}/api/jobs/${id}`, { headers })).json();
@@ -135,10 +140,12 @@ test('each IP gets at most hourlyQuestions passed questions per hour', async () 
     }
   };
   try {
+    const { questions } = await result((await (await post({ type: 'gen', level: '低阶', n: 4 })).json()).id);
     const ids = [];
-    for (let i = 0; i < 3; i++) ids.push((await (await post()).json()).id); // 三道同时核验
+    for (let i = 0; i < 3; i++) ids.push((await (await verify(questions[i])).json()).id); // 三道同时核验
     const results = await Promise.all(ids.map(result));
     assert.equal(results.filter(r => !r.bad.length).length, 2);
-    assert.equal((await post()).status, 429);
+    assert.ok(results.every(r => Boolean(r.question) === !r.bad.length)); // 越过上限的那道不给内容
+    assert.equal((await verify(questions[3])).status, 429);
   } finally { server.close(); }
 });

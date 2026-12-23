@@ -156,7 +156,7 @@ export function judge(options, blind, review, level, tolerance = 1) {
   const bad = [];
   const key = options.filter(o => o.isCorrect).map(o => o.id).join('');
   const picked = [...new Set(Array.isArray(blind?.selected) ? blind.selected : [])].sort().join('');
-  if (picked !== key) bad.push(`盲做选 ${picked}，答案键 ${key}`);
+  if (picked !== key) bad.push('盲做与答案键不符');
   if (String(blind?.ambiguity ?? '').trim()) bad.push('盲做报歧义');
   const got = new Map((Array.isArray(review?.options) ? review.options : []).map(o => [o?.id, o]));
   for (const o of options) {

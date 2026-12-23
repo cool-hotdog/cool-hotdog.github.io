@@ -302,14 +302,14 @@ async function generate() {
   async function verify(q) {
     if (passed >= want || signal.aborted) return;
     const numbers = [...new Set(q.pages)].sort((a, b) => a - b).slice(0, 6);
-    const { bad } = await job({ type: 'verify', level, kind: pages[numbers[0] - 1].kind, question: q, pages: await pageData(numbers) }, signal, meter);
-    if (bad.length) return console.info('丢弃：', q.topic, bad);
+    const { bad, question } = await job({ type: 'verify', id: q.id, pages: await pageData(numbers) }, signal, meter);
+    if (bad.length) return console.info('丢弃：', q.id, bad);
     if (passed >= want) return;
     passed++;
     const item = {
-      topic: q.topic, summary: q.summary,
-      stem: q.stem.replace(core.SUFFIX, '').trim() + core.SUFFIX,
-      options: q.options, refs: numbers.map(n => ({ file: pages[n - 1].file, label: pages[n - 1].label, entry: pages[n - 1] })),
+      topic: question.topic, summary: question.summary,
+      stem: question.stem.replace(core.SUFFIX, '').trim() + core.SUFFIX,
+      options: question.options, refs: question.pages.map(n => ({ file: pages[n - 1].file, label: pages[n - 1].label, entry: pages[n - 1] })),
     };
     items.push(item);
     show(item);
@@ -319,13 +319,13 @@ async function generate() {
 
   const used = new Set();
   const blocks = core.blocksOf(pages);
-  const topics = [];
+  const ids = [];
   const generating = core.limiter(3);
   try {
     for (let wave = 0; wave < WAVES && passed < want && !signal.aborted; wave++) {
       const chunks = core.plan(blocks, Math.ceil((want - passed) * (level === '高阶' ? 2.2 : 1.8)), used);
       chunks.forEach(c => used.add(c.index));
-      const avoid = topics.slice(-30);
+      const avoid = ids.slice(-30);
       const checks = [];
       await Promise.all(chunks.map(chunk => generating(async () => {
         try {
@@ -333,7 +333,7 @@ async function generate() {
           const { questions } = await job({ type: 'gen', level, kind: pages[chunk.pages[0] - 1].kind, n: chunk.n, avoid, pages: await pageData(chunk.pages) }, signal, meter);
           for (const q of questions) {
             generated++;
-            if (q.topic) topics.push(q.topic);
+            ids.push(q.id);
             checks.push(checking(() => verify(q)).catch(fail));
           }
           status();
