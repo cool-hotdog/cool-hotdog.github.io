@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { root } from './sync-notes.mjs';
 import { render } from '../site/render.mjs';
 import { renderStats, statsHead } from '../site/stats.mjs';
+import { renderPractice } from '../site/practice.mjs';
 
 const dist = path.resolve(process.env.HOMEPAGE_DIST_DIR || path.join(root, 'dist'));
 const content = path.resolve(process.env.HOMEPAGE_CONTENT_DIR || path.join(root, 'content'));
@@ -48,6 +49,8 @@ for (const lang of ['zh', 'en']) {
     await fs.writeFile(path.join(output, 'index.html'), render(lang, page, manifest.notes));
   }
 }
+await fs.mkdir(path.join(dist, 'practice'), { recursive: true });
+await fs.writeFile(path.join(dist, 'practice', 'index.html'), renderPractice());
 // Preserve old bookmarks without publishing project details.
 for (const lang of ['zh', 'en']) {
   const target = lang === 'en' ? '/en/' : '/';

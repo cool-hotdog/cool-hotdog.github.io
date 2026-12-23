@@ -1,0 +1,30 @@
+.practice{max-width:820px;margin:0 auto;padding-bottom:70px}
+.practice [hidden]{display:none!important}
+.practice h1{font-size:34px;margin:40px 0 8px}
+.practice .card,.practice .question{background:var(--white);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:18px 0}
+.practice h2{font-size:16px;margin:0 0 12px}
+.practice .meta{font-size:13px;color:var(--muted)}
+.practice .error{color:var(--accent);font-weight:600}
+.practice input[type=password],.practice input[type=number]{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.practice input[type=password]{width:min(360px,100%)}
+.practice input[type=number]{width:90px}
+.practice .drop{display:block;border:1.5px dashed var(--line);border-radius:10px;padding:26px 16px;text-align:center;cursor:pointer}
+.practice .drop.over{border-color:var(--green);background:var(--panel)}
+.practice .drop input{display:block;margin:12px auto 0;max-width:100%}
+.practice .choices{display:flex;flex-wrap:wrap;gap:8px 22px;align-items:center;margin:10px 0}
+.practice button.button{border:0;cursor:pointer}
+.practice button.button:disabled{opacity:.45;cursor:not-allowed}
+.practice button.small{padding:7px 18px}
+.practice button.plain{background:none;border:1px solid var(--line);border-radius:8px;padding:8px 14px;cursor:pointer}
+.practice .actions{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:16px 0 8px}
+.practice .scorebar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.practice .option{display:flex;gap:10px;padding:7px 8px;border-radius:7px;cursor:pointer}
+.practice .option input{margin-top:7px;flex:none}
+.practice .option.right{background:rgba(70,160,110,.18)}
+.practice .option.wrong{background:rgba(210,90,70,.18)}
+.practice .explanation{font-size:14px;color:var(--muted);margin:2px 0 10px 32px}
+.practice .answer-bar{display:flex;gap:14px;align-items:center;margin-top:12px}
+.practice .after{border-top:1px dashed var(--line);margin-top:14px;padding-top:6px}
+.practice .after img{display:block;border:1px solid var(--line);margin-top:8px}
+.practice .question{overflow-wrap:anywhere}
+.practice .katex-display{overflow-x:auto;overflow-y:hidden}

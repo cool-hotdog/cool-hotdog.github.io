@@ -1,0 +1,12 @@
+{
+  "baseUrl": "https://finlab.pku.edu.cn/computemart/v1",
+  "vault": null,
+  "levelTolerance": 1,
+  "imageLongSide": 900,
+  "roles": {
+    "gen": { "model": "doubao-seed-2.1-pro", "thinking": false, "max_tokens": 4000, "concurrency": 4 },
+    "review": { "model": "doubao-seed-2.1-pro", "thinking": true, "effort": "low", "max_tokens": 4000, "concurrency": 6 },
+    "blind": { "model": "deepseek-v4-flash", "thinking": true, "max_tokens": 16000, "concurrency": 6 }
+  },
+  "highLevelGenMaxTokens": 8000
+}

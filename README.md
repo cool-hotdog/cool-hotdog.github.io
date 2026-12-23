@@ -10,6 +10,7 @@
 | `/projects/`、`/en/projects/` | 暂不展示项目；旧地址跳转到对应语言的首页 |
 | `/about/`、`/en/about/` | 自我介绍与学习方向 |
 | `/notes/` | 单一 Quartz 知识库，笔记保留原语言 |
+| `/practice/` | 课件练习：上传 PDF 生成选择题并批改，纯浏览器运行 |
 
 展示页由 `site/render.mjs` 生成，文案集中在 `site/content.mjs`。笔记使用锁定版本的 Quartz 5；来源、提交和许可证见 `quartz-engine/UPSTREAM.md`。`dist/` 是构建输出，不提交。
 
@@ -121,3 +122,15 @@ GitHub Pages 使用 `.github/workflows/deploy.yml`：拉取请求运行测试、
 - [al-folio](https://github.com/alshedivat/al-folio)：为未来学术经历、研究成果留出扩展空间。
 
 详细参考调研见 [docs/design-references.md](docs/design-references.md)。
+
+## 课件练习 `/practice/`
+
+页面在 `site/practice.mjs`，逻辑与提示词在 `site/assets/practice/`。没有后端：浏览器把 PDF 页面转成图片，直接请求 `config.json` 里的模型网关。pdf.js 与 KaTeX 放在 `site/assets/vendor/`，构建不需要额外依赖。
+
+配置或更换 Key（仓库公开，只存加密后的密文）：
+
+```bash
+PRACTICE_KEY=... node scripts/set-practice-key.mjs   # 打印随机访问码
+```
+
+拿到访问码的人能从浏览器里取出 Key，请使用单独的、限额的 Key。
