@@ -10,7 +10,7 @@
 | `/projects/`、`/en/projects/` | 暂不展示项目；旧地址跳转到对应语言的首页 |
 | `/about/`、`/en/about/` | 自我介绍与学习方向 |
 | `/notes/` | 单一 Quartz 知识库，笔记保留原语言 |
-| `/practice/` | 课件练习：上传 PDF 生成选择题并批改，纯浏览器运行 |
+| `/practice/` | 课件练习：上传 PDF 生成选择题并批改，由后端出题 |
 
 展示页由 `site/render.mjs` 生成，文案集中在 `site/content.mjs`。笔记使用锁定版本的 Quartz 5；来源、提交和许可证见 `quartz-engine/UPSTREAM.md`。`dist/` 是构建输出，不提交。
 

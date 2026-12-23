@@ -4,7 +4,6 @@ import * as core from './core.js';
 const PDFJS = '/assets/vendor/pdfjs/';
 const MAX_FILE = 200 * 1024 * 1024;
 const MAX_TOTAL = 300 * 1024 * 1024;
-const SAVED = 'practice-last-set';
 const WAVES = 3;
 
 const $ = id => document.getElementById(id);
@@ -98,7 +97,13 @@ async function pageParts(numbers) {
   ]);
 }
 
-const pause = ms => new Promise(r => setTimeout(r, ms));
+// 停止时立刻结束等待
+const pause = (ms, signal) => new Promise(resolve => {
+  const done = () => { clearTimeout(timer); signal.removeEventListener('abort', done); resolve(); };
+  const timer = setTimeout(done, ms);
+  signal.addEventListener('abort', done);
+  if (signal.aborted) done();
+});
 
 async function api(path, options = {}) {
   const res = await fetch(config.apiBase + path, options);
@@ -113,16 +118,17 @@ async function api(path, options = {}) {
 
 // 出题和核验在后端跑，这里提交任务后轮询结果
 async function job(body, signal, meter) {
+  if (signal.aborted) throw new core.Stopped();
   let id;
   try {
-    ({ id } = await api('/api/jobs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal }));
+    ({ id } = await api('/api/jobs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
   } catch (error) {
     if (signal.aborted) throw new core.Stopped();
     if (error.status === 429 || error.status === 503) throw new core.Fatal(error.message);
     throw error;
   }
   for (let misses = 0; ;) {
-    await pause(2000);
+    await pause(2000, signal);
     if (signal.aborted) {
       api('/api/jobs/' + id, { method: 'DELETE' }).catch(() => {});
       throw new core.Stopped();
@@ -154,7 +160,7 @@ async function generate() {
   $('start').disabled = true;
 
   reset();
-  $('stop').hidden = false;
+  $('stop').disabled = false;
   $('results').hidden = false;
   const started = Date.now();
   let generated = 0, passed = 0, failures = 0, fatal = null, lastProblem = '', tokens = 0;
@@ -187,8 +193,8 @@ async function generate() {
     };
     items.push(item);
     show(item);
-    save(level);
     status();
+    if (passed >= want) controller.abort(); // 够数了：停掉还在跑的出题和核验任务
   }
 
   const used = new Set();
@@ -218,20 +224,22 @@ async function generate() {
   } finally {
     clearInterval(ticker);
     running = null;
-    $('stop').hidden = true;
+    $('stop').disabled = true;
     $('start').disabled = !pages.length;
     console.info('本次消耗 token', tokens);
   }
-  if (fatal) say('run-status', `${fatal.message.replace(/。$/, '')}。已通过 ${passed} 题（${spent()}）。`, true);
+  if (passed >= want) say('run-status', `出题完成：${passed} 题，${spent()}。`);
+  else if (fatal) say('run-status', `${fatal.message.replace(/。$/, '')}。已通过 ${passed} 题（${spent()}）。`, true);
   else if (signal.aborted) say('run-status', `已停止。保留 ${passed} 题（${spent()}）。`);
   else if (!passed) say('run-status', `没有题目通过核验（${spent()}）。${lastProblem ? '最后一个错误：' + lastProblem : '换一份课件或换个层级再试。'}`, true);
-  else say('run-status', passed < want ? `只有 ${passed} 题通过核验（要 ${want} 题），${spent()}。` : `出题完成：${passed} 题，${spent()}。`);
+  else say('run-status', `只有 ${passed} 题通过核验（要 ${want} 题），${spent()}。`);
 }
 
 function reset() {
   items = [];
   answered.clear();
   $('questions').replaceChildren();
+  $('download').disabled = true;
   score();
 }
 
@@ -240,8 +248,28 @@ function score() {
   $('score').textContent = `已答 ${answered.size} / ${items.length} 题 · 全对 ${right} 题`;
 }
 
-function save(level) {
-  try { localStorage.setItem(SAVED, JSON.stringify({ level, items })); } catch { /* 存不下就不存 */ }
+// Markdown：题目在前、答案解析在后，可以打印了先做。公式改成 $ 写法，Obsidian / Typora 能直接渲染
+function markdown() {
+  const md = t => String(t).replaceAll('$', '\\$').replace(/\\[()]/g, '$').replace(/\\[[\]]/g, '$$$$');
+  const questions = items.map((q, i) => `### ${i + 1}. ${md(q.topic)}\n\n${md(q.stem)}\n\n${q.options.map(o => `- ${o.id}. ${md(o.content)}`).join('\n')}`);
+  const answers = items.map((q, i) => [
+    `### ${i + 1}. 答案：${q.options.filter(o => o.isCorrect).map(o => o.id).join('')}`,
+    q.options.map(o => `- ${o.id}. ${o.isCorrect ? '✔' : '✘'} ${md(o.explanation)}`).join('\n'),
+    `考查要点：${md(q.summary)}`,
+    `依据：${q.refs.map(r => `${r.file} 第 ${r.page} 页`).join('；')}`,
+  ].join('\n\n'));
+  return `# AI出题练习（${items.length} 题）\n\n${questions.join('\n\n')}\n\n---\n\n## 答案与解析\n\n${answers.join('\n\n')}\n`;
+}
+
+function download() {
+  if (!items.length) return;
+  const link = el('a');
+  link.href = URL.createObjectURL(new Blob([markdown()], { type: 'text/markdown;charset=utf-8' }));
+  link.download = `AI出题练习-${items.length}题.md`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
 function show(item) {
@@ -303,24 +331,9 @@ function show(item) {
   bar.append(submit, verdict);
   box.append(bar, after);
   $('questions').append(box);
+  $('download').disabled = false;
   math(box);
   score();
-}
-
-function restore() {
-  let saved;
-  try { saved = JSON.parse(localStorage.getItem(SAVED)); } catch { return; }
-  if (!saved?.items?.length) return;
-  $('restore').hidden = false;
-  $('restore').textContent = `打开上次的 ${saved.items.length} 道题（${saved.level}）`;
-  $('restore').addEventListener('click', () => {
-    if (running) return;
-    reset();
-    items = saved.items;
-    $('results').hidden = false;
-    items.forEach(show);
-    $('results').scrollIntoView();
-  });
 }
 
 async function init() {
@@ -331,9 +344,10 @@ async function init() {
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); });
   $('start').addEventListener('click', () => generate().catch(error => say('run-status', error.message, true)));
-  $('stop').addEventListener('click', () => running?.abort());
+  $('stop').addEventListener('click', () => { running?.abort(); $('stop').disabled = true; });
   $('submit-all').addEventListener('click', () => [...$('questions').children].forEach(box => box.grade()));
-  restore();
+  $('download').addEventListener('click', download);
+  try { localStorage.removeItem('practice-last-set'); } catch { /* 清掉旧版存的题 */ }
   if (!config.apiBase || !(await fetch(config.apiBase + '/health').then(r => r.ok, () => false))) say('run-status', '出题服务现在连不上，请稍后再试或联系页面作者。', true);
 }
 
