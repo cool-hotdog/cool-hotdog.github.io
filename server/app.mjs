@@ -35,8 +35,9 @@ const pageParts = pages => pages.flatMap(p => [
 
 export function createApp({ apiKey, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
   dailyTokens = 1_500_000, hourlyPerIp = 200, maxJobs = 60, idleMs = 180000, spent: saved, onSpend = () => {}, fetch, wait }) {
-  const call = core.createClient({ baseUrl, apiKey, roles: ROLES, fetch, wait });
-  const highCall = core.createClient({ baseUrl, apiKey, roles: { ...ROLES, gen: { ...ROLES.gen, max_tokens: 8000 } }, fetch, wait });
+  const key = String(apiKey || '').trim(); // 后台粘贴密钥容易带上空格或换行
+  const call = core.createClient({ baseUrl, apiKey: key, roles: ROLES, fetch, wait });
+  const highCall = core.createClient({ baseUrl, apiKey: key, roles: { ...ROLES, gen: { ...ROLES.gen, max_tokens: 8000 } }, fetch, wait });
   const jobs = new Map();
   const hits = new Map();
   const today = () => new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' });
@@ -143,7 +144,7 @@ export function createApp({ apiKey, baseUrl = 'https://finlab.pku.edu.cn/compute
       body: status === 204 ? null : JSON.stringify(data),
     });
     try {
-      if (path === '/health') return send(200, { ok: true });
+      if (path === '/health') return send(200, { ok: true, keySet: Boolean(key) });
       if (!allowed) return send(403, { error: '来源不允许' });
       if (method === 'OPTIONS') return send(204);
       if (method === 'POST' && path === '/api/jobs') {
