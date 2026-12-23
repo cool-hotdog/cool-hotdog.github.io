@@ -207,11 +207,13 @@ function split(rows, can, prefer = () => false) {
   return out;
 }
 
+const textOf = rows => rows.map(r => r.text).filter(Boolean).join('\n');
+
 function cutNotes(rows) {
   const out = [];
   for (const page of new Set(rows.map(r => r.page))) {
     const parts = split(rows.filter(r => r.page === page), r => r.para, r => r.title);
-    parts.forEach((part, i) => out.push({ label: `第 ${page} 页` + (parts.length > 1 ? ` 第 ${i + 1} 段` : ''), pieces: piecesOf(part) }));
+    parts.forEach((part, i) => out.push({ label: `第 ${page} 页` + (parts.length > 1 ? ` 第 ${i + 1} 段` : ''), pieces: piecesOf(part), text: textOf(part) }));
   }
   return out;
 }
@@ -267,7 +269,7 @@ function cutExam(rows) {
     const name = q.from ? `${q.section ? q.section + ' ' : ''}第 ${q.from === q.to ? q.from : `${q.from}–${q.to}`} 题` : q.section || '卷首';
     const parts = split(q.rows, r => r.para || SUB.test(r.text));
     return parts.map((part, i) => ({
-      label: `${name}${parts.length > 1 ? ` 第 ${i + 1} 部分` : ''}（${pageRange(part)}）`, group, pieces: piecesOf(part),
+      label: `${name}${parts.length > 1 ? ` 第 ${i + 1} 部分` : ''}（${pageRange(part)}）`, group, pieces: piecesOf(part), text: textOf(part),
     }));
   });
 }

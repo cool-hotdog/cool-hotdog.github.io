@@ -16,7 +16,7 @@ export function renderPractice() {
 <p class="meta" id="file-status" role="status">还没有选择文件。</p><div id="file-list"></div></section>
 
 <section class="card"><h2>2. 出题设置</h2>
-<div class="choices"><label>题目数量（1–50） <input id="count" type="number" min="1" max="50" value="10" list="counts"></label><datalist id="counts">${count}</datalist></div>
+<div class="choices"><label>题目数量（1–30） <input id="count" type="number" inputmode="numeric" step="1" required min="1" max="30" value="10" list="counts"></label><datalist id="counts">${count}</datalist></div>
 <div class="choices" role="radiogroup" aria-label="层级">${level}</div>
 <div class="actions"><button id="start" class="button" type="button" disabled>生成题目</button><button id="stop" class="plain" type="button" disabled>停止</button></div>
 <p class="meta">通过一道显示一道，可以边出边做</p>

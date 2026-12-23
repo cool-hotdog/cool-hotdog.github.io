@@ -6,7 +6,7 @@ import { cropImage, grayPage, pageCanvas } from './render.js';
 const PDFJS = '/assets/vendor/pdfjs/';
 const MAX_FILE = 200 * 1024 * 1024;
 const MAX_TOTAL = 300 * 1024 * 1024;
-const WAVES = 3;
+const MAX_QUESTIONS = 30; // 一次最多出几道，和 site/practice.mjs 的输入框一致
 const MAX_LAYOUT = 60; // 一份文件最多识别多少个扫描页，其余按空白行切
 
 const $ = id => document.getElementById(id);
@@ -105,7 +105,7 @@ async function prepare() {
     if (turn !== preparing) return;
     const guess = source.chosen || source.kind === 'slides' ? source.kind : guessKind(source.file, source.pages); // 扫描件识别出文字后再猜一次
     if (guess !== 'slides') source.kind = guess;
-    source.units = source.kind === 'slides' ? source.pages.map(p => ({ page: p.page, label: `第 ${p.page} 页` })) : cut(source.kind, source.pages);
+    source.units = source.kind === 'slides' ? source.pages.map(p => ({ page: p.page, label: `第 ${p.page} 页`, text: p.segments.map(s => s.text).join('\n') })) : cut(source.kind, source.pages);
     source.units = source.units.map(u => ({ ...u, doc: source.doc, file: source.file, kind: source.kind, image: null }));
     source.refresh();
   }
@@ -253,14 +253,15 @@ async function job(body, signal, meter) {
     throw error;
   }
   for (let misses = 0; ;) {
-    await pause(2000, signal);
+    if (misses) await pause(2000, signal);
     if (signal.aborted) {
       api('/api/jobs/' + id, { method: 'DELETE' }).catch(() => {});
       throw new core.Stopped();
     }
     let state;
-    try { state = await api('/api/jobs/' + id); misses = 0; }
+    try { state = await api(`/api/jobs/${id}?wait=1`, { signal }); misses = 0; }
     catch (error) {
+      if (signal.aborted) continue;
       if (error.status === 404 || ++misses > 10) throw new Error('和出题服务的连接断开了');
       continue;
     }
@@ -272,13 +273,13 @@ async function job(body, signal, meter) {
 }
 
 async function pageData(numbers) {
-  return Promise.all(numbers.map(async no => ({ no, image: await pageImage(pages[no - 1]) })));
+  return Promise.all(numbers.map(async no => ({ no, image: await pageImage(pages[no - 1]), text: (pages[no - 1].text || '').slice(0, core.MAX_TEXT) })));
 }
 
 async function generate() {
   if (running) return;
   const want = Math.round(Number($('count').value));
-  if (!(want >= 1 && want <= 50)) return say('run-status', '题目数量请填 1–50。', true);
+  if (!(want >= 1 && want <= MAX_QUESTIONS)) return say('run-status', `题目数量请填 1–${MAX_QUESTIONS}。`, true);
   const level = document.querySelector('input[name=level]:checked').value;
   const controller = running = new AbortController();
   const signal = controller.signal;
@@ -292,7 +293,8 @@ async function generate() {
   let generated = 0, passed = 0, failures = 0, fatal = null, lastProblem = '', tokens = 0;
   const meter = n => { tokens += n; };
   const spent = () => `用时 ${Math.round((Date.now() - started) / 1000)} 秒`;
-  const status = () => say('run-status', `已通过 ${passed} / ${want} 题 · 候选 ${generated} 道 · ${spent()}`);
+  let outlining = false, exhausted = false;
+  const status = () => say('run-status', outlining ? `正在梳理考点… · ${spent()}` : `已通过 ${passed} / ${want} 题 · 候选 ${generated} 道 · ${spent()}`);
   const ticker = setInterval(status, 1000);
   status();
 
@@ -304,50 +306,50 @@ async function generate() {
     console.warn(error);
   };
 
-  const checking = core.limiter(6); // 凑够题数后，排队中的候选不再核验，省额度
-  async function verify(q) {
-    if (passed >= want || signal.aborted) return;
-    const numbers = [...new Set(q.pages)].sort((a, b) => a - b).slice(0, 6);
-    const { bad, question } = await job({ type: 'verify', id: q.id, pages: await pageData(numbers) }, signal, meter);
-    if (bad.length) return console.info('丢弃：', q.id, bad);
-    if (passed >= want) return;
-    passed++;
-    const item = {
-      topic: question.topic, summary: question.summary,
-      stem: question.stem.replace(core.SUFFIX, '').trim() + core.SUFFIX,
-      options: question.options, refs: question.pages.map(n => ({ file: pages[n - 1].file, label: pages[n - 1].label, entry: pages[n - 1] })),
-    };
-    items.push(item);
-    show(item);
-    status();
-    if (passed >= want) controller.abort(); // 够数了：停掉还在跑的出题和核验任务
-  }
-
-  const used = new Set();
-  const blocks = core.blocksOf(pages);
   const ids = [];
-  const generating = core.limiter(3);
   try {
-    for (let wave = 0; wave < WAVES && passed < want && !signal.aborted; wave++) {
-      const chunks = core.plan(blocks, Math.ceil((want - passed) * (level === '高阶' ? 2.2 : 1.8)), used);
-      chunks.forEach(c => used.add(c.index));
-      const avoid = ids.slice(-30);
-      const checks = [];
-      await Promise.all(chunks.map(chunk => generating(async () => {
-        try {
-          if (passed >= want || signal.aborted) return;
-          const { questions } = await job({ type: 'gen', level, kind: pages[chunk.pages[0] - 1].kind, n: chunk.n, avoid, pages: await pageData(chunk.pages) }, signal, meter);
-          for (const q of questions) {
-            generated++;
-            ids.push(q.id);
-            checks.push(checking(() => verify(q)).catch(fail));
-          }
-          status();
-        } catch (error) { fail(error); }
-      })));
-      await Promise.all(checks);
-      if (!generated && failures) break; // 一轮全部失败，不再重复花额度
-    }
+    // 先从文字里列考点，再按考点平均分配；列不出来（扫描件、调用失败）就按页出
+    outlining = true;
+    status();
+    const listed = await Promise.all(core.outlineChunks(pages).map(chunk => job({
+      type: 'outline', kind: pages[chunk[0] - 1].kind, pages: chunk.map(no => ({ no, text: pages[no - 1].text.slice(0, core.MAX_TEXT) })),
+    }, signal, meter).then(r => r.points, error => { if (error instanceof core.Fatal) fail(error); else console.warn('列考点失败', error); return []; })));
+    outlining = false;
+    ({ exhausted } = await core.produce({
+      targets: core.targetsOf(pages, listed.flat(), level), want, level, signal,
+      async gen({ focus, pages: numbers, point, aspect, angle }) {
+        const { questions } = await job({ type: 'gen', level, kind: pages[focus - 1].kind, n: 1, focus, point, aspect, angle, avoid: ids.slice(-30), pages: await pageData(numbers) }, signal, meter);
+        generated += questions.length;
+        ids.push(...questions.map(q => q.id));
+        return questions;
+      },
+      async verify(q) {
+        const { bad, question } = await job({ type: 'verify', id: q.id, pages: await pageData(q.pages) }, signal, meter);
+        if (bad.length) console.info('丢弃：', q.id, bad);
+        return bad.length ? null : { ...question, id: q.id };
+      },
+      async accept(question) {
+        if (items.some(x => core.similar(x, question))) return false;
+        if (items.length) {
+          const { same } = await job({ type: 'same', id: question.id, shown: items.map(x => x.id) }, signal, meter)
+            .catch(error => { if (error instanceof core.Stopped || error instanceof core.Fatal) throw error; return {}; }); // 查重失败不耽误出题
+          if (same) { console.info('重复：', question.id); return false; }
+        }
+        passed++;
+        const item = {
+          id: question.id, topic: question.topic, summary: question.summary,
+          stem: question.stem.replace(core.SUFFIX, '').trim() + core.SUFFIX,
+          options: question.options, refs: question.pages.map(n => ({ file: pages[n - 1].file, label: pages[n - 1].label, entry: pages[n - 1] })),
+        };
+        items.push(item);
+        show(item);
+        status();
+        if (passed >= want) controller.abort(); // 够数了：停掉还在跑的出题和核验任务
+        return true;
+      },
+      onError: fail,
+    }));
+    if (exhausted) controller.abort(); // 停掉在途的，省额度
   } finally {
     clearInterval(ticker);
     running = null;
@@ -358,6 +360,7 @@ async function generate() {
   }
   if (passed >= want) say('run-status', `出题完成：${passed} 题，${spent()}。`);
   else if (fatal) say('run-status', `${fatal.message.replace(/。$/, '')}。已通过 ${passed} 题（${spent()}）。`, true);
+  else if (exhausted) say('run-status', `这份资料里能出的${level === '混合' ? '' : level}题基本出完了：共 ${passed} 题（要 ${want} 题），再出就会重复，${spent()}。想要更多，可以多传些资料${level === '混合' ? '' : '或换个层级'}。`);
   else if (signal.aborted) say('run-status', `已停止。保留 ${passed} 题（${spent()}）。`);
   else if (!passed) say('run-status', `没有题目通过核验（${spent()}）。${lastProblem ? '最后一个错误：' + lastProblem : '换一份课件或换个层级再试。'}`, true);
   else say('run-status', `只有 ${passed} 题通过核验（要 ${want} 题），${spent()}。`);
@@ -471,6 +474,14 @@ async function init() {
   for (const type of ['dragenter', 'dragover']) drop.addEventListener(type, e => { e.preventDefault(); drop.classList.add('over'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('over'));
   drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); addFiles(e.dataTransfer.files); });
+  // 题目数量硬约束：只收数字，超过 30 立刻改成 30，空着或小于 1 离开时改成 1
+  const count = $('count');
+  count.addEventListener('input', () => {
+    const digits = count.value.replace(/\D/g, '');
+    const value = digits && String(Math.min(MAX_QUESTIONS, Number(digits)));
+    if (value !== count.value) count.value = value;
+  });
+  count.addEventListener('change', () => { if (!(Number(count.value) >= 1)) count.value = '1'; });
   $('start').addEventListener('click', () => generate().catch(error => say('run-status', error.message, true)));
   $('stop').addEventListener('click', () => { running?.abort(); $('stop').disabled = true; });
   $('submit-all').addEventListener('click', () => [...$('questions').children].forEach(box => box.grade()));

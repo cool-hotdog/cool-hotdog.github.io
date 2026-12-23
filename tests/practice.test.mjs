@@ -21,6 +21,7 @@ test('checkShape rejects bad keys and foreign pages', () => {
   const q = { stem: '题', pages: [2], options };
   assert.equal(core.checkShape(q, new Set([1, 2])), null);
   assert.ok(core.checkShape(q, new Set([1])));
+  assert.ok(core.checkShape({ ...q, stem: '下列正确的是？\nA. 甲\nB. 乙' }, new Set([2])));
   assert.ok(core.checkShape({ ...q, options: options.map(o => ({ ...o, isCorrect: true })) }, new Set([2])));
   assert.ok(core.checkShape({ ...q, options: options.slice(1) }, new Set([2])));
 });
@@ -34,21 +35,115 @@ test('judge requires blind solve, review and level to agree', () => {
   assert.ok(core.judge(options, blind, {}, '混合').length);
 });
 
-test('plan spreads chunks over large decks and reuses when exhausted', () => {
-  const deck = core.blocksOf(Array.from({ length: 400 }, () => ({ file: 'a' })));
-  const chunks = core.plan(deck, 10);
-  assert.equal(chunks.length, 5);
-  assert.ok(chunks.every(c => c.pages.length === 8 && c.n === 2));
-  assert.ok(chunks.at(-1).pages[0] > 300);
-  const next = core.plan(deck, 10, new Set(chunks.map(c => c.index)));
-  assert.ok(next.every(c => !chunks.some(d => d.index === c.index)));
-  assert.equal(core.plan([[1, 2, 3]], 40, new Set([0]))[0].n, 4);
+test('focus order covers every page once, spread out, thin pages last', () => {
+  const units = Array.from({ length: 66 }, (_, i) => ({ file: 'a', text: i === 0 ? '封面' : '正文'.repeat(30) }));
+  const order = core.focusOrder(units);
+  assert.deepEqual([...order].sort((a, b) => a - b), units.map((_, i) => i + 1));
+  assert.equal(order.at(-1), 1);
+  const first = order.slice(0, 8).sort((a, b) => a - b);
+  assert.ok(first.at(-1) - first[0] > 40);
+  assert.deepEqual(core.focusOrder([{ file: 'a' }]), [1]);
 });
 
-test('blocks never mix files and keep one exam question together', () => {
-  const units = [...Array(3).fill({ file: 'a' }), ...[0, 1, 2, 3, 4, 5, 6, 6, 6].map(group => ({ file: 'b', group }))];
-  assert.deepEqual(core.blocksOf(units), [[1, 2, 3], [4, 5, 6, 7, 8, 9], [10, 11, 12]]);
-  assert.deepEqual(core.blocksOf(Array(10).fill({ file: 'a', group: 0 })).map(b => b.length), [8, 2]); // 一道题超过一块只好拆
+test('context never mixes files and keeps one exam question together', () => {
+  const units = [...Array(3).fill({ file: 'a' }), ...[0, 1, 1, 1, 2].map(group => ({ file: 'b', group }))];
+  assert.deepEqual(core.around(units, 3), [2, 3]);
+  assert.deepEqual(core.around(units, 5, 0), [5, 6, 7]);
+  assert.deepEqual(core.around(units, 5), [4, 5, 6, 7]);
+  assert.ok(core.around(Array(30).fill({ file: 'a', group: 0 }), 10).length <= core.PAGES_PER_CHUNK);
+});
+
+test('produce keeps refilling on a tiny deck until there are enough questions', async () => {
+  let n = 0, active = 0, peak = 0;
+  const run = (want, pass, extra = {}) => {
+    const controller = new AbortController(), got = [];
+    return core.produce({
+      targets: core.targetsOf(Array(3).fill({ file: 'a' }), [], '低阶'), want, level: '低阶', signal: controller.signal,
+      gen: async () => { peak = Math.max(peak, ++active); await new Promise(r => setTimeout(r, 1)); active--; return [++n]; },
+      verify: async q => (pass(q) ? q : null), accept: q => got.push(q) > 0, ...extra,
+    }).then(out => ({ ...out, got }));
+  };
+  const enough = await run(20, q => q % 3 === 0);
+  assert.equal(enough.got.length, 20);
+  assert.ok(peak <= 18);
+  let left = 3;
+  const thin = await run(10, () => true, { accept: async () => left-- > 0 }); // 收了 3 道后全是重复
+  assert.deepEqual([thin.passed, thin.exhausted, enough.exhausted], [3, true, false]);
+  assert.ok(thin.launched < 40);
+  let busy = 0;
+  const slow = await run(6, () => true, { accept: async () => { assert.equal(++busy, 1); await new Promise(r => setTimeout(r, 2)); busy--; return true; } });
+  assert.equal(slow.passed, 6); // 收题一道一道来，不会多收
+  assert.equal((await run(4, () => false)).launched, 26); // 上限 want * 5 + 6
+  const broken = await run(10, () => true, { gen: async () => { throw new Error('x'); } });
+  assert.ok(broken.launched < 40 && broken.passed === 0);
+});
+
+test('targets give every point one question before any second aspect', () => {
+  const units = Array.from({ length: 20 }, (_, i) => ({ file: 'a', text: i === 19 ? '' : '正文' }));
+  const points = [{ id: 'p', pages: [2], aspects: 3, high: false }, { id: 'q', pages: [9, 10], aspects: 1, high: true }, { id: 'r', pages: [15], aspects: 2, high: true }];
+  const low = core.targetsOf(units, points, '低阶');
+  assert.equal(low.length, 7); // 3 + 1 + 2 个角度，再加没有文字的第 20 页
+  assert.deepEqual(new Set(low.slice(0, 4).map(t => t.point)), new Set(['p', 'q', 'r', undefined]));
+  assert.ok(low.every(t => t.pages.includes(t.focus) && t.pages.length <= 5));
+  assert.deepEqual(new Set(core.targetsOf(units, points, '高阶').map(t => t.point)), new Set(['q', 'r', undefined]));
+  assert.equal(core.targetsOf(units, [], '低阶').length, 20);
+  assert.deepEqual(core.outlineChunks([...units, { file: 'b', text: 'x' }], 10).map(c => c.length), [10, 9, 1]);
+});
+
+test('readPoints drops junk', () => {
+  const valid = new Set([1, 2]);
+  assert.deepEqual(core.readPoints({ points: [null, { topic: '久期', pages: [2, 9, 2], aspects: ['a', 'a', 3], high: 1 }, { topic: '空', pages: [7] }] }, valid),
+    [{ topic: '久期', pages: [2], aspects: ['a'], high: false }]);
+  assert.deepEqual(core.readPoints({}, valid), []);
+});
+
+test('contradicts spots a review that flips truth yet approves the explanation', () => {
+  const all = over => review({ problem: '', options: options.map(o => ({ id: o.id, truth: true, explanation_ok: true, steps: 2 })), ...over });
+  const blind = { selected: ['A', 'B'] };
+  assert.equal(core.contradicts(options, blind, all()), true);
+  assert.equal(core.contradicts(options, blind, review()), false); // 正常复核
+  assert.equal(core.contradicts(options, { selected: ['A'] }, all()), false); // 盲做也不同意答案：照常淘汰
+  assert.equal(core.contradicts(options, blind, all({ problem: 'C 其实正确' })), false); // 说得出理由：照常淘汰
+  assert.equal(core.contradicts(options, blind, all({ options: options.map(o => ({ id: o.id, truth: true, explanation_ok: false })) })), false);
+});
+
+test('applyRewrite replaces exactly the named options', () => {
+  const q = { stem: '题', pages: [1], options };
+  const n = id => ({ id, content: '新' + id, isCorrect: false, explanation: '新解析' });
+  const out = core.applyRewrite(q, { stem: '题。补充条件', options: [n('B'), n('C')] }, ['B', 'C']);
+  assert.deepEqual(out.options.map(o => o.content), ['选项A', '新B', '新C', '选项D', '选项E']);
+  assert.equal(out.stem, '题。补充条件');
+  assert.equal(core.applyRewrite(q, { options: [n('B')] }, ['B', 'C']), null);
+  assert.equal(core.applyRewrite(q, { options: [n('B'), n('D')] }, ['B', 'C']), null);
+  assert.deepEqual(core.applyRewrite(q, { options: [...'ABCDE'].map(n) }, ['C', 'D']).options.map(o => o.content), ['选项A', '选项B', '新C', '新D', '选项E']); // 多给的不理会
+  assert.equal(core.applyRewrite(q, { options: [n('A'), n('B')] }, ['A', 'B']), null); // 一个正确项都不剩
+  assert.doesNotMatch(core.rewritePrompt('题', ['B'], 'exam') + core.outlinePrompt([{ no: 1, text: 'x' }], 'notes'), /课件|页号|页面|\{\{/);
+});
+
+test('repair swaps in rewritten explanations only when the answer itself is agreed', () => {
+  const make = () => options.map(o => ({ ...o }));
+  const marks = over => review({ options: options.map(o => ({ id: o.id, truth: o.isCorrect, explanation_ok: true, steps: 1, ...over(o.id) })) });
+  const blind = { selected: ['A', 'B'], ambiguity: '' };
+  const fixed = make(), one = marks(id => (id === 'C' ? { explanation_ok: false, fix: '这里是重写后的完整解析。' } : {}));
+  assert.equal(core.repair(fixed, one), 1);
+  assert.equal(fixed[2].explanation, '这里是重写后的完整解析。');
+  assert.deepEqual(core.judge(fixed, blind, one, '低阶'), []);
+  for (const over of [
+    id => (id === 'C' ? { explanation_ok: false } : {}), // 没给改正
+    id => (id === 'C' ? { truth: true, explanation_ok: false, fix: '这里是重写后的完整解析。' } : {}), // 答案不一致
+    () => ({ explanation_ok: false, fix: '这里是重写后的完整解析。' }), // 错太多
+  ]) {
+    const opts = make(), r = marks(over);
+    assert.equal(core.repair(opts, r), 0);
+    assert.ok(core.judge(opts, blind, r, '低阶').length);
+  }
+});
+
+test('similar catches near copies only', () => {
+  const q = (topic, stem) => ({ topic, stem, options: [{ content: '价格上升' }, { content: '收益率下降' }] });
+  assert.ok(core.similar(q('久期', '甲'), q('久期', '乙')));
+  assert.ok(core.similar(q('a', '某债券面值1000元票息5%求价格'), q('b', '某债券面值1000元，票息5%，求价格')));
+  assert.ok(!core.similar(q('a', '某公司发行股票融资的信号效应是什么'), q('b', '关于远期利率与即期利率关系的说法')));
 });
 
 test('prompts for notes and exams talk about fragments', () => {
@@ -105,12 +200,14 @@ test('server builds prompts itself, keeps the key private and enforces limits', 
     assert.equal((await post({ ...gen, n: 99 })).status, 400);
     assert.equal((await post({ ...gen, pages: [{ no: 3, image: 'https://evil.example/x.jpg' }] })).status, 400);
     assert.equal((await post({ type: 'constructor' })).status, 400);
+    assert.equal((await post({ ...gen, focus: 4 })).status, 400);
+    assert.equal((await post({ ...gen, angle: 99 })).status, 400);
+    assert.equal((await post({ ...gen, pages: [{ ...gen.pages[0], text: 'x'.repeat(core.MAX_TEXT + 1) }] })).status, 400);
+    gen.pages[0].text = '本页文字内容';
     const { id } = await (await post(gen)).json();
-    let state;
-    for (let i = 0; i < 50 && state?.status !== 'done'; i++) {
-      await new Promise(r => setTimeout(r, 10));
-      state = await (await fetch(`${base}/api/jobs/${id}`, { headers: { origin } })).json();
-    }
+    const state = await (await fetch(`${base}/api/jobs/${id}?wait=1`, { headers: { origin } })).json(); // 长轮询，一次就等到结果
+    assert.equal(state.status, 'done');
+    assert.match(sent[0].body, /本页文字内容/);
     assert.equal(state.result.questions.length, 1);
     assert.deepEqual(Object.keys(state.result.questions[0]).sort(), ['id', 'pages']); // 核验前不给题目内容
     assert.equal(sent[0].headers.authorization, 'Bearer sk-secret');
