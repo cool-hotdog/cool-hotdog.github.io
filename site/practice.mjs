@@ -22,6 +22,8 @@ export function renderPractice() {
 <p class="meta">通过一道显示一道，可以边出边做</p>
 <p id="run-status" role="status"></p></section>
 
+<p class="meta">AI生成仅供参考，以实际课件为准</p>
+
 <section id="results" hidden><div class="scorebar"><strong id="score"></strong><span class="tools"><button id="download" class="plain" type="button" disabled>下载题目</button> <button id="submit-all" class="plain" type="button">提交全部已作答</button></span></div><div id="questions"></div></section>
 </div></main><footer class="site-footer"><a class="footer-name" href="/">James Liang <span>© 2026</span></a><span>AI出题练习 · 练习版</span><div><a href="/notes/">公开笔记</a></div>${renderStats('zh')}</footer><script src="/assets/site.js" defer></script></body></html>`;
 }
