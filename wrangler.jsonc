@@ -1,0 +1,13 @@
+// 课件练习后端（Cloudflare Worker）。只部署 worker/ 里的后端，网站本身仍由 GitHub Pages 发布。
+// Key 在 Cloudflare 后台以密钥 PRACTICE_API_KEY 配置，不入库。name 须与后台的 Worker 名一致。
+{
+  "name": "cool-hotdog-github-io",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": { "bindings": [{ "name": "PRACTICE", "class_name": "PracticeRoom" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PracticeRoom"] }],
+  "vars": { "DAILY_TOKENS": "1500000" },
+  "observability": { "enabled": true }
+}

@@ -129,13 +129,6 @@ GitHub Pages 使用 `.github/workflows/deploy.yml`：拉取请求运行测试、
 
 后端是 `server/practice-server.mjs`，部署在 VPS 上，用环境变量 `PRACTICE_API_KEY` 读取 Key（绝不入库），经 Cloudflare 临时隧道对外。`site/assets/practice/config.json` 的 `apiBase` 是隧道地址；**隧道重启后地址会变，需要更新这里并推送**。每日 token 上限用 `PRACTICE_DAILY_TOKENS` 调整。
 
-后端核心在 `server/app.mjs`，有两个入口：VPS 上的 `server/practice-server.mjs`，和 Cloudflare Worker `worker/`（状态放在一个 Durable Object 里）。部署 Worker：
+后端核心在 `server/app.mjs`，有两个入口：VPS 上的 `server/practice-server.mjs`，和 Cloudflare Worker（`wrangler.jsonc` + `worker/`，状态放在一个 Durable Object 里）。Cloudflare 后台连接本仓库后推送即部署；密钥 `PRACTICE_API_KEY` 在后台「设置 → 变量和机密」里添加。建议把构建监视路径限定为 `wrangler.jsonc`、`worker/*`、`server/*`、`site/assets/practice/core.js`，否则每次发布笔记都会重新部署后端、打断正在进行的出题。
 
-```bash
-cd worker
-npx wrangler deploy
-npx wrangler secret put PRACTICE_API_KEY
-```
-
-然后把 `site/assets/practice/config.json` 的 `apiBase` 改成 Worker 地址。`workers.dev` 在国内通常打不开，需要绑自己的域名。
-
+切换线上页面：把 `site/assets/practice/config.json` 的 `apiBase` 改成 Worker 地址。`workers.dev` 在国内通常打不开，需要绑自己的域名。
