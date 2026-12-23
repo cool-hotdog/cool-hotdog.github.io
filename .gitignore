@@ -8,3 +8,5 @@ quartz-engine/public/
 notes.local.json
 .DS_Store
 .quartz-cache/
+.wrangler/
+.dev.vars

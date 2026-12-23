@@ -128,3 +128,14 @@ GitHub Pages 使用 `.github/workflows/deploy.yml`：拉取请求运行测试、
 页面在 `site/practice.mjs`，浏览器端在 `site/assets/practice/`，pdf.js 与 KaTeX 放在 `site/assets/vendor/`（构建不需要额外依赖）。浏览器把 PDF 页面转成图片交给后端，页面上不出现任何 Key。
 
 后端是 `server/practice-server.mjs`，部署在 VPS 上，用环境变量 `PRACTICE_API_KEY` 读取 Key（绝不入库），经 Cloudflare 临时隧道对外。`site/assets/practice/config.json` 的 `apiBase` 是隧道地址；**隧道重启后地址会变，需要更新这里并推送**。每日 token 上限用 `PRACTICE_DAILY_TOKENS` 调整。
+
+后端核心在 `server/app.mjs`，有两个入口：VPS 上的 `server/practice-server.mjs`，和 Cloudflare Worker `worker/`（状态放在一个 Durable Object 里）。部署 Worker：
+
+```bash
+cd worker
+npx wrangler deploy
+npx wrangler secret put PRACTICE_API_KEY
+```
+
+然后把 `site/assets/practice/config.json` 的 `apiBase` 改成 Worker 地址。`workers.dev` 在国内通常打不开，需要绑自己的域名。
+

@@ -1,0 +1,40 @@
+// 课件练习后端的 Cloudflare Worker 入口。任务状态、限额计数要常驻内存，所以全部请求交给同一个 Durable Object。
+import { DurableObject } from 'cloudflare:workers';
+import { createApp, MAX_BODY, tooLarge } from '../server/app.mjs';
+
+export class PracticeRoom extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => {
+      this.app = createApp({
+        apiKey: env.PRACTICE_API_KEY,
+        baseUrl: env.BASE_URL || undefined,
+        dailyTokens: Number(env.DAILY_TOKENS) || undefined,
+        spent: await ctx.storage.get('spent'),
+        onSpend: value => ctx.storage.put('spent', value),
+      });
+    });
+  }
+
+  async fetch(request) {
+    const out = await this.app.handle({
+      method: request.method,
+      path: new URL(request.url).pathname,
+      origin: request.headers.get('origin'),
+      ip: request.headers.get('cf-connecting-ip') || 'unknown',
+      readBody: async () => {
+        if (Number(request.headers.get('content-length')) > MAX_BODY) throw tooLarge();
+        const text = await request.text();
+        if (text.length > MAX_BODY) throw tooLarge();
+        return text;
+      },
+    });
+    return new Response(out.body, { status: out.status, headers: out.headers });
+  }
+}
+
+export default {
+  fetch(request, env) {
+    return env.PRACTICE.get(env.PRACTICE.idFromName('main'), { locationHint: 'apac' }).fetch(request);
+  },
+};
