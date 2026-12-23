@@ -131,4 +131,8 @@ GitHub Pages 使用 `.github/workflows/deploy.yml`：拉取请求运行测试、
 
 后端核心在 `server/app.mjs`，有两个入口：VPS 上的 `server/practice-server.mjs`，和 Cloudflare Worker（`wrangler.jsonc` + `worker/`，状态放在一个 Durable Object 里）。Cloudflare 后台连接本仓库后推送即部署；密钥 `PRACTICE_API_KEY` 在后台「设置 → 变量和机密」里添加。建议把构建监视路径限定为 `wrangler.jsonc`、`worker/*`、`server/*`、`site/assets/practice/core.js`，否则每次发布笔记都会重新部署后端、打断正在进行的出题。
 
+资料分三类，自动判断、可手动改：PPT 一页一个出题单位；笔记按段落切，试卷按题号切（`site/assets/practice/cut.js`，跨栏、跨页的题会拼在一起）。有文字层的 PDF 在浏览器里切；扫描页经后端发给 PaddleOCR 官方接口（PaddleOCR-VL-1.8，`server/layout.mjs`）识别版面，令牌是密钥 `PADDLEOCR_ACCESS_TOKEN`；没配置或识别失败时按空白行切。`/health` 的 `layoutSet` 表示令牌是否读到。
+
+本地试用：设好 `PRACTICE_API_KEY` 和 `PADDLEOCR_ACCESS_TOKEN` 后运行 `npm run practice:dev`，打开 http://localhost:4321/practice/ 。
+
 切换线上页面：把 `site/assets/practice/config.json` 的 `apiBase` 改成 Worker 地址。`workers.dev` 在国内通常打不开，需要绑自己的域名。

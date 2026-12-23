@@ -9,6 +9,7 @@ export class PracticeRoom extends DurableObject {
       this.app = createApp({
         apiKey: env.PRACTICE_API_KEY,
         bankToken: env.BANK_TOKEN,
+        layoutToken: env.PADDLEOCR_ACCESS_TOKEN,
         sql: (query, ...values) => ctx.storage.sql.exec(query, ...values).toArray(),
         baseUrl: env.BASE_URL || undefined,
         dailyTokens: Number(env.DAILY_TOKENS) || undefined,

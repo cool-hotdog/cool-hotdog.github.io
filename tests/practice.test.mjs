@@ -34,13 +34,31 @@ test('judge requires blind solve, review and level to agree', () => {
 });
 
 test('plan spreads chunks over large decks and reuses when exhausted', () => {
-  const chunks = core.plan(400, 10);
+  const deck = core.blocksOf(Array.from({ length: 400 }, () => ({ file: 'a' })));
+  const chunks = core.plan(deck, 10);
   assert.equal(chunks.length, 5);
   assert.ok(chunks.every(c => c.pages.length === 8 && c.n === 2));
   assert.ok(chunks.at(-1).pages[0] > 300);
-  const next = core.plan(400, 10, new Set(chunks.map(c => c.index)));
+  const next = core.plan(deck, 10, new Set(chunks.map(c => c.index)));
   assert.ok(next.every(c => !chunks.some(d => d.index === c.index)));
-  assert.equal(core.plan(3, 40, new Set([0]))[0].n, 4);
+  assert.equal(core.plan([[1, 2, 3]], 40, new Set([0]))[0].n, 4);
+});
+
+test('blocks never mix files and keep one exam question together', () => {
+  const units = [...Array(3).fill({ file: 'a' }), ...[0, 1, 2, 3, 4, 5, 6, 6, 6].map(group => ({ file: 'b', group }))];
+  assert.deepEqual(core.blocksOf(units), [[1, 2, 3], [4, 5, 6, 7, 8, 9], [10, 11, 12]]);
+  assert.deepEqual(core.blocksOf(Array(10).fill({ file: 'a', group: 0 })).map(b => b.length), [8, 2]); // 一道题超过一块只好拆
+});
+
+test('prompts for notes and exams talk about fragments', () => {
+  for (const kind of ['notes', 'exam']) for (const level of ['低阶', '高阶', '混合']) {
+    const text = core.genPrompt(3, level, ['甲'], kind) + core.reviewPrompt('题', level, kind);
+    assert.doesNotMatch(text, /课件|页号|页面|\{\{/);
+    assert.match(text, /片段号/);
+  }
+  assert.match(core.genPrompt(3, '低阶', [], 'exam'), /不得照抄原题/);
+  assert.match(core.reviewPrompt('题', '低阶', 'exam'), /照抄/);
+  assert.equal(core.imageLabel(3, 'slides'), '【第 3 页】');
 });
 
 test('prompts carry level rules and no leftover placeholders', () => {

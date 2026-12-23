@@ -68,19 +68,34 @@ const BLIND = `下面是一道不定项选择题，一个或多个选项正确�
 
 const fill = (text, values) => text.replace(/\{\{(\w+)\}\}/g, (m, k) => (k in values ? values[k] : m));
 
-export function genPrompt(n, level, avoid = []) {
-  return fill(GEN, {
+// 笔记、试卷切成片段后出题：提示词同一套，只把“课件的页”换成“资料的片段”，再补几条
+const KIND_TEXT = {
+  notes: '上面的图片是一份笔记或讲义按段落切成的连续片段。依据跨几个片段时，pages 把涉及的片段号全部填上。',
+  exam: `上面的图片是一份试卷按题切成的片段，可能带有答案或批改。
+- 以原题考查的知识点为依据出新题：换情境、换数值或换问法，不得照抄原题，也不得只改几个字。
+- 卷上的答案和批改可能有错，只作参考，一律自己重算。
+- 考试说明、分值、姓名栏忽略；附带的公式表可以作为依据。
+- 依据跨几个片段时，pages 把涉及的片段号全部填上。`,
+};
+const REVIEW_EXAM = '\n注意：资料是试卷，上面的答案可能有错，以你自己的推算为准。如果这道题照抄了卷上的原题（情境和数值都没变），trivial 记为 true。';
+export const KINDS = ['slides', ...Object.keys(KIND_TEXT)];
+const forKind = (text, kind) => kind in KIND_TEXT
+  ? text.replaceAll('课件的页面图片', '资料的片段图片').replaceAll('课件页面图片', '资料片段图片').replaceAll('课件', '资料').replaceAll('页面', '片段').replaceAll('页号', '片段号') : text;
+export const imageLabel = (no, kind) => kind in KIND_TEXT ? `【片段 ${no}】` : `【第 ${no} 页】`;
+
+export function genPrompt(n, level, avoid = [], kind = 'slides') {
+  return fill(forKind(GEN, kind), {
     n: String(n),
-    level: LEVEL_TEXT[level] || LEVEL_TEXT.混合,
+    level: forKind(LEVEL_TEXT[level] || LEVEL_TEXT.混合, kind),
     // chains 用字符串数组：原来的对象写法模型常漏掉 "steps": 键，整块 JSON 作废
     chain_field: level === '高阶' ? '"chains":["A：第一步→第二步", ... 共 5 条],' : '',
-    avoid: avoid.length ? `\n以下考点已经出过，换别的考点：${avoid.join('；')}\n` : '',
+    avoid: (kind in KIND_TEXT ? `\n${KIND_TEXT[kind]}\n` : '') + (avoid.length ? `\n以下考点已经出过，换别的考点：${avoid.join('；')}\n` : ''),
   });
 }
 
-export function reviewPrompt(question, level) {
+export function reviewPrompt(question, level, kind = 'slides') {
   const strict = level in LEVELS;
-  return fill(REVIEW, { question, steps_rule: strict ? '\n' + STEPS_RULE : '', steps_field: strict ? ',"steps":1' : '' });
+  return fill(forKind(REVIEW, kind), { question, steps_rule: (kind === 'exam' ? REVIEW_EXAM : '') + (strict ? '\n' + STEPS_RULE : ''), steps_field: strict ? ',"steps":1' : '' });
 }
 
 export const blindPrompt = question => fill(BLIND, { question });
@@ -161,15 +176,31 @@ export function judge(options, blind, review, level, tolerance = 1) {
   return bad;
 }
 
+/** 按顺序把出题单位（PPT 的页、笔记的片段、试卷的题）分块，返回序号（从 1 起）的二维数组。不跨文件；同一道题（group 相同）尽量不拆开。 */
+export function blocksOf(units) {
+  const blocks = [];
+  let block = [];
+  const close = () => { if (block.length) blocks.push(block); block = []; };
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i], prev = units[i - 1];
+    if (prev && prev.file !== u.file) close();
+    if (block.length >= PAGES_PER_CHUNK) close();
+    else if (block.length && u.group !== undefined && u.group !== prev.group) {
+      let size = 1;
+      while (units[i + size]?.file === u.file && units[i + size].group === u.group) size++;
+      if (size <= PAGES_PER_CHUNK && block.length + size > PAGES_PER_CHUNK) close();
+    }
+    block.push(i + 1);
+  }
+  close();
+  return blocks;
+}
+
 /**
- * 把页号 1..total 切成连续页块，挑出本次要用的几块（均匀铺满整份课件），并给每块分题量。
+ * 从分好的块里挑出本次要用的几块（均匀铺满整份资料），并给每块分题量。
  * used 是之前轮次用过的块序号，优先换没用过的。
  */
-export function plan(total, want, used = new Set()) {
-  const blocks = [];
-  for (let first = 1; first <= total; first += PAGES_PER_CHUNK) {
-    blocks.push(Array.from({ length: Math.min(PAGES_PER_CHUNK, total - first + 1) }, (_, i) => first + i));
-  }
+export function plan(blocks, want, used = new Set()) {
   const count = Math.min(blocks.length, Math.max(1, Math.ceil(want / 2)));
   let pool = blocks.map((_, i) => i).filter(i => !used.has(i));
   if (pool.length < count) pool = blocks.map((_, i) => i);

@@ -28,3 +28,9 @@
 .practice .after img{display:block;border:1px solid var(--line);margin-top:8px}
 .practice .question{overflow-wrap:anywhere}
 .practice .katex-display{overflow-x:auto;overflow-y:hidden}
+.practice .file-row{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;border-top:1px solid var(--line);padding:10px 0}
+.practice .file-name{flex:1 1 220px;overflow-wrap:anywhere}
+.practice .file-row select{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:6px 10px}
+.practice .file-row details{flex:1 0 100%}
+.practice .file-row summary{cursor:pointer}
+.practice .file-row canvas{display:block;max-width:100%;height:auto;border:1px solid var(--line);margin-top:10px}

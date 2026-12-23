@@ -44,6 +44,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process
   createServer({
     apiKey,
     bankToken: process.env.BANK_TOKEN,
+    layoutToken: process.env.PADDLEOCR_ACCESS_TOKEN,
+    origins: process.env.PRACTICE_ORIGINS?.split(','),
     bankFile: dir && path.join(dir, 'bank.sqlite'),
     dailyTokens: Number(process.env.PRACTICE_DAILY_TOKENS) || undefined,
     stateFile: dir && path.join(dir, 'usage.json'),

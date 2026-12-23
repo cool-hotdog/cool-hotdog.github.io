@@ -11,9 +11,9 @@ export function renderPractice() {
 <p>上传课件/往年题 PDF，生成不定项选择题，即时批改，可溯源解析</p>
 <p class="meta">除了用于判断题目领域，您上传的文件将不会有其他用途。AI生成的题目有可能用于改进用户体验和学术研究</p>
 
-<section class="card"><h2>1. 上传课件</h2>
-<label class="drop" id="drop">点击选择或拖入 PDF（可多选）<br><span class="meta">单个不超过 200 MB，合计不超过 300 MB；PPT 请先另存为 PDF</span><input id="files" type="file" accept="application/pdf,.pdf" multiple></label>
-<p class="meta" id="file-status" role="status">还没有选择文件。</p></section>
+<section class="card"><h2>1. 上传资料</h2>
+<label class="drop" id="drop">点击选择或拖入 PDF（可多选）<br><span class="meta">单个不超过 200 MB，合计不超过 300 MB；PPT 请先另存为 PDF。笔记和试卷会按段落、题号切开；其中的扫描页会发给百度飞桨识别版面</span><input id="files" type="file" accept="application/pdf,.pdf" multiple></label>
+<p class="meta" id="file-status" role="status">还没有选择文件。</p><div id="file-list"></div></section>
 
 <section class="card"><h2>2. 出题设置</h2>
 <div class="choices"><label>题目数量（1–50） <input id="count" type="number" min="1" max="50" value="10" list="counts"></label><datalist id="counts">${count}</datalist></div>

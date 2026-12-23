@@ -2,6 +2,7 @@
 // 提示词在服务端拼，浏览器只能传页面图片和出题参数。出题、核验耗时长，做成任务 + 轮询；没人再来取结果的任务自动中止。
 import * as core from '../site/assets/practice/core.js';
 import { createBank, labelPrompt, readLabels } from './bank.mjs';
+import { createLayout } from './layout.mjs';
 
 export const MAX_BODY = 6 * 1024 * 1024;
 
@@ -33,8 +34,8 @@ function parseBody(raw) {
   try { return JSON.parse(raw); } catch { throw new Bad('不是 JSON'); }
 }
 
-const pageParts = pages => pages.flatMap(p => [
-  { type: 'text', text: `【第 ${p.no} 页】` },
+const pageParts = (pages, kind) => pages.flatMap(p => [
+  { type: 'text', text: core.imageLabel(p.no, kind) },
   { type: 'image_url', image_url: { url: p.image } },
 ]);
 
@@ -46,11 +47,15 @@ async function sameSecret(a, b) {
   return await digest(a) === await digest(b);
 }
 
-export function createApp({ apiKey, sql, bankToken, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
-  dailyTokens = 1_500_000, hourlyPerIp = 200, hourlyQuestions = 50, maxJobs = 60, idleMs = 180000, spent: saved, onSpend = () => {}, fetch, wait }) {
+export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
+  dailyTokens = 1_500_000, hourlyPerIp = 200, hourlyQuestions = 50, hourlyLayouts = 200, maxJobs = 60, idleMs = 180000, spent: saved, onSpend = () => {}, fetch, wait, layoutPoll }) {
   const key = String(apiKey || '').trim(); // 后台粘贴密钥容易带上空格或换行
   const call = core.createClient({ baseUrl, apiKey: key, roles: ROLES, fetch, wait });
   const highCall = core.createClient({ baseUrl, apiKey: key, roles: { ...ROLES, gen: { ...ROLES.gen, max_tokens: 8000 } }, fetch, wait });
+  const layoutKey = String(layoutToken || '').trim();
+  const readPage = layoutKey && createLayout({ token: layoutKey, fetch, poll: layoutPoll });
+  const layoutSlots = core.limiter(4);
+  const layoutHits = new Map(); // IP → 最近一小时识别版面的时间，和出题任务分开计
   const bank = sql && createBank(sql);
   const bankKey = String(bankToken || '').trim();
   const made = new Map(); // 出过、还没入库的题：指纹 → { question, at }
@@ -72,13 +77,14 @@ export function createApp({ apiKey, sql, bankToken, baseUrl = 'https://finlab.pk
   };
 
   const tasks = {
-    async gen({ level, n, avoid = [], pages }, options) {
+    async gen({ level, n, avoid = [], pages, kind = 'slides' }, options) {
+      need(core.KINDS.includes(kind), '资料类型不对');
       need(['低阶', '高阶', '混合'].includes(level), '层级不对');
       need(Number.isInteger(n) && n >= 1 && n <= 4, '题量不对');
       need(Array.isArray(avoid) && avoid.length <= 30 && avoid.every(t => text(t, 60)), '考点列表不对');
       checkPages(pages, core.PAGES_PER_CHUNK);
       return async () => {
-        const reply = await (level === '高阶' ? highCall : call)('gen', [...pageParts(pages), { type: 'text', text: core.genPrompt(n, level, avoid) }], options);
+        const reply = await (level === '高阶' ? highCall : call)('gen', [...pageParts(pages, kind), { type: 'text', text: core.genPrompt(n, level, avoid, kind) }], options);
         const valid = new Set(pages.map(p => p.no));
         const questions = (Array.isArray(reply.questions) ? reply.questions : []).filter(q => !core.checkShape(q, valid));
         const out = questions.map(q => ({
@@ -89,7 +95,8 @@ export function createApp({ apiKey, sql, bankToken, baseUrl = 'https://finlab.pk
         return { questions: out };
       };
     },
-    async verify({ level, question: q, pages, refs = [] }, options) {
+    async verify({ level, question: q, pages, refs = [], kind = 'slides' }, options) {
+      need(core.KINDS.includes(kind), '资料类型不对');
       need(['低阶', '高阶', '混合'].includes(level), '层级不对');
       need(text(q?.stem, 4000), '题干不对');
       need(Array.isArray(q.options) && q.options.map(o => o?.id).join('') === core.LETTERS
@@ -100,12 +107,18 @@ export function createApp({ apiKey, sql, bankToken, baseUrl = 'https://finlab.pk
       return async () => {
         const [blind, review] = await Promise.all([
           call('blind', core.blindPrompt(core.publicText(q, q.options, false)), options),
-          call('review', [...pageParts(pages), { type: 'text', text: core.reviewPrompt(core.publicText(q, q.options, true), level) + (bank ? labelPrompt(files) : '') }], options),
+          call('review', [...pageParts(pages, kind), { type: 'text', text: core.reviewPrompt(core.publicText(q, q.options, true), level, kind) + (bank ? labelPrompt(files) : '') }], options),
         ]);
         const bad = core.judge(q.options, blind, review, level);
         if (!bad.length) store(level, q, review.labels, refs.map(r => ({ file: r.file, page: r.page })));
         return { bad };
       };
+    },
+    // 扫描页的版面识别，不花出题额度
+    async layout({ image }, { signal }) {
+      if (!readPage) throw new Bad('没有配置版面识别', 503);
+      need(typeof image === 'string' && image.length <= 2 * MB && IMAGE.test(image), '页面图片不对');
+      return () => layoutSlots(async () => ({ segments: await readPage(image.slice(image.indexOf(',') + 1), signal) }));
     },
   };
 
@@ -117,10 +130,10 @@ export function createApp({ apiKey, sql, bankToken, baseUrl = 'https://finlab.pk
     catch (error) { console.error('题目入库失败', error); } // 不影响同学做题
   }
 
-  function limitIp(ip) {
+  function limitIp(ip, hits, max) {
     const now = Date.now();
     const list = (hits.get(ip) || []).filter(t => now - t < 3600000);
-    if (list.length >= hourlyPerIp) throw new Bad('请求太频繁，请一小时后再试。', 429);
+    if (list.length >= max) throw new Bad('请求太频繁，请一小时后再试。', 429);
     list.push(now);
     hits.set(ip, list);
   }
@@ -130,11 +143,12 @@ export function createApp({ apiKey, sql, bankToken, baseUrl = 'https://finlab.pk
     need(task, '任务类型不对');
     const job = { status: 'pending', tokens: 0, seen: Date.now(), controller: new AbortController() };
     const run = await task(body, { signal: job.controller.signal, meter: meter(job) });
-    if (budgetLeft() <= 0) throw new Bad('今天的出题额度已用完，明天再来。', 429);
+    const layout = body.type === 'layout';
+    if (!layout && budgetLeft() <= 0) throw new Bad('今天的出题额度已用完，明天再来。', 429);
     if ([...jobs.values()].filter(j => j.status === 'pending').length >= maxJobs) throw new Bad('现在出题的人太多，请稍后再试。', 503);
     const full = `每小时最多出 ${hourlyQuestions} 道题，请稍后再试。`;
-    if (recentPassed(ip).length >= hourlyQuestions) throw new Bad(full, 429);
-    limitIp(ip);
+    if (!layout && recentPassed(ip).length >= hourlyQuestions) throw new Bad(full, 429);
+    if (layout) limitIp(ip, layoutHits, hourlyLayouts); else limitIp(ip, hits, hourlyPerIp);
     const id = crypto.randomUUID();
     jobs.set(id, job);
     watch();
@@ -168,7 +182,7 @@ export function createApp({ apiKey, sql, bankToken, baseUrl = 'https://finlab.pk
     for (const [id, job] of jobs) {
       if (Date.now() - job.seen > idleMs) { job.controller.abort(); jobs.delete(id); }
     }
-    for (const [ip, list] of hits) if (!list.some(t => Date.now() - t < 3600000)) hits.delete(ip);
+    for (const map of [hits, layoutHits]) for (const [ip, list] of map) if (!list.some(t => Date.now() - t < 3600000)) map.delete(ip);
     for (const ip of passed.keys()) if (!recentPassed(ip).length) passed.delete(ip);
     for (const [key, entry] of made) if (Date.now() - entry.at > 3600000) made.delete(key);
     if (!jobs.size) close();
@@ -200,7 +214,7 @@ export function createApp({ apiKey, sql, bankToken, baseUrl = 'https://finlab.pk
       body: status === 204 ? null : JSON.stringify(data),
     });
     try {
-      if (path === '/health') return send(200, { ok: true, keySet: Boolean(key), bankSet: Boolean(bank && bankKey) });
+      if (path === '/health') return send(200, { ok: true, keySet: Boolean(key), bankSet: Boolean(bank && bankKey), layoutSet: Boolean(layoutKey) });
       if (path === '/api/bank' || path.startsWith('/api/bank/')) return send(200, await handleBank({ method, path, query, authorization, readBody }));
       if (!allowed) return send(403, { error: '来源不允许' });
       if (method === 'OPTIONS') return send(204);

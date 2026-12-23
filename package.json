@@ -10,6 +10,7 @@
     "notes:sync": "node scripts/sync-notes.mjs",
     "notes:publish": "node scripts/publish-notes.mjs",
     "build": "node scripts/build.mjs",
+    "practice:dev": "node scripts/dev-practice.mjs",
     "preview": "npm run build && node scripts/serve.mjs",
     "test": "node --test tests/*.test.mjs",
     "verify": "node scripts/verify.mjs",
