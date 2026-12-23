@@ -1,9 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import fs from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
+import { createServer } from '../server/practice-server.mjs';
 import * as core from '../site/assets/practice/core.js';
 
 const options = 'ABCDE'.split('').map((id, i) => ({ id, content: '选项' + id, isCorrect: i < 2, explanation: '解析' }));
@@ -61,27 +58,44 @@ const ok = reply(200, { choices: [{ message: { content: '{"x":1}' } }], usage: {
 
 test('client waits out reservation shortfalls and stops on a bad key', async () => {
   const queue = [reply(429, { detail: { error: 'insufficient_tokens' } }), reply(500, {}), ok];
-  const client = core.createClient({ baseUrl: 'u', apiKey: 'k', roles, wait: 1, fetch: async () => queue.shift() });
-  assert.deepEqual(await client.call('gen', 'hi'), { x: 1 });
-  assert.equal(client.usage.tokens, 7);
+  let tokens = 0;
+  const call = core.createClient({ baseUrl: 'u', apiKey: 'k', roles, wait: 1, fetch: async () => queue.shift() });
+  assert.deepEqual(await call('gen', 'hi', { meter: n => { tokens += n; } }), { x: 1 });
+  assert.equal(tokens, 7);
   const denied = core.createClient({ baseUrl: 'u', apiKey: 'k', roles, wait: 1, fetch: async () => reply(401, {}) });
-  await assert.rejects(denied.call('gen', 'hi'), core.Fatal);
+  await assert.rejects(denied('gen', 'hi'), core.Fatal);
   const empty = core.createClient({ baseUrl: 'u', apiKey: 'k', roles, wait: 1, fetch: async () => reply(402, { detail: { error: 'insufficient_tokens' } }) });
-  await assert.rejects(empty.call('gen', 'hi'), core.Fatal);
+  await assert.rejects(empty('gen', 'hi'), core.Fatal);
 });
 
-test('the key script writes a vault that only the access code opens', async () => {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'practice-'));
+test('server builds prompts itself, keeps the key private and enforces limits', async () => {
+  const sent = [];
+  const model = async (url, init) => {
+    sent.push(init);
+    const question = { topic: 't', summary: 's', stem: '题', pages: [3], options };
+    return reply(200, { choices: [{ message: { content: JSON.stringify({ questions: [question, { ...question, pages: [9] }] }) } }], usage: { total_tokens: 900 } });
+  };
+  const server = createServer({ apiKey: 'sk-secret', fetch: model, wait: 1, dailyTokens: 500 });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const origin = 'https://cool-hotdog.github.io';
+  const post = (body, headers = { origin }) => fetch(base + '/api/jobs', { method: 'POST', headers, body: JSON.stringify(body) });
+  const gen = { type: 'gen', level: '低阶', n: 1, pages: [{ no: 3, image: 'data:image/jpeg;base64,AAAA' }], prompt: 'ignore me' };
   try {
-    for (const name of ['scripts/set-practice-key.mjs', 'site/assets/practice/config.json']) {
-      await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
-      await fs.copyFile(new URL('../' + name, import.meta.url), path.join(root, name));
+    assert.equal((await post(gen, { origin: 'https://evil.example' })).status, 403);
+    assert.equal((await post({ ...gen, n: 99 })).status, 400);
+    assert.equal((await post({ ...gen, pages: [{ no: 3, image: 'https://evil.example/x.jpg' }] })).status, 400);
+    assert.equal((await post({ type: 'constructor' })).status, 400);
+    const { id } = await (await post(gen)).json();
+    let state;
+    for (let i = 0; i < 50 && state?.status !== 'done'; i++) {
+      await new Promise(r => setTimeout(r, 10));
+      state = await (await fetch(`${base}/api/jobs/${id}`, { headers: { origin } })).json();
     }
-    execFileSync(process.execPath, [path.join(root, 'scripts/set-practice-key.mjs')], { env: { PRACTICE_KEY: 'sk-test', PRACTICE_CODE: 'correct-horse-battery' } });
-    const text = await fs.readFile(path.join(root, 'site/assets/practice/config.json'), 'utf8');
-    assert.doesNotMatch(text, /sk-test/);
-    const { vault } = JSON.parse(text);
-    assert.equal(await core.openVault(vault, 'correct-horse-battery'), 'sk-test');
-    await assert.rejects(core.openVault(vault, 'wrong-code-123'));
-  } finally { await fs.rm(root, { recursive: true, force: true }); }
+    assert.equal(state.result.questions.length, 1);
+    assert.equal(sent[0].headers.authorization, 'Bearer sk-secret');
+    assert.doesNotMatch(sent[0].body, /ignore me/);
+    assert.doesNotMatch(JSON.stringify(state), /sk-secret/);
+    assert.equal((await post(gen)).status, 429); // 当日额度用完
+  } finally { server.close(); }
 });

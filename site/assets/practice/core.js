@@ -1,5 +1,5 @@
-// 课件练习的纯逻辑：提示词、JSON 解析、结构检查、复核判定、选页、网关调用、访问码解密。
-// 浏览器与 node --test 共用，不依赖 DOM。出题流程移植自练习版（出题 → 盲做 + 带原页复核 → 不过即弃）。
+// 课件练习的纯逻辑：提示词、JSON 解析、结构检查、复核判定、选页、网关调用。
+// 浏览器、后端 server/practice-server.mjs 与测试共用，不依赖 DOM。出题流程移植自练习版（出题 → 盲做 + 带原页复核 → 不过即弃）。
 
 export const LETTERS = 'ABCDE';
 export const SUFFIX = '（本题为不定项选择题，一个或多个选项正确。）';
@@ -205,12 +205,11 @@ export function limiter(max) {
 }
 
 /** OpenAI 兼容网关调用：按角色限并发、瞬时错误重试、额度预留不足时等在途请求结算。 */
-export function createClient({ baseUrl, apiKey, roles, signal, fetch: fetcher = globalThis.fetch, wait = 8000, timeout = 240000 }) {
+export function createClient({ baseUrl, apiKey, roles, fetch: fetcher = globalThis.fetch, wait = 8000, timeout = 240000 }) {
   const limits = Object.fromEntries(Object.entries(roles).map(([k, v]) => [k, limiter(v.concurrency)]));
   const inflight = {};
-  const usage = { calls: 0, tokens: 0 };
 
-  async function request(cfg, body) {
+  async function request(cfg, body, signal) {
     const controller = new AbortController();
     const stop = () => controller.abort();
     signal?.addEventListener('abort', stop, { once: true });
@@ -232,7 +231,7 @@ export function createClient({ baseUrl, apiKey, roles, signal, fetch: fetcher = 
     }
   }
 
-  async function call(role, content) {
+  return async function call(role, content, { signal, meter = () => {} } = {}) {
     const cfg = roles[role];
     const payload = {
       model: cfg.model, max_tokens: cfg.max_tokens,
@@ -245,12 +244,11 @@ export function createClient({ baseUrl, apiKey, roles, signal, fetch: fetcher = 
       let problem = '';
       for (let attempt = 0, waited = 0; attempt < 3;) {
         if (signal?.aborted) throw new Stopped();
-        const { status, text } = await request(cfg, body);
+        const { status, text } = await request(cfg, body, signal);
         if (signal?.aborted) throw new Stopped();
         let data = null;
         try { data = JSON.parse(text); } catch { /* 非 JSON 错误页 */ }
-        usage.calls++;
-        usage.tokens += data?.usage?.total_tokens || 0;
+        meter(data?.usage?.total_tokens || 0);
         const detail = data?.detail?.error || data?.error?.code || data?.error?.type || '';
         if (detail === 'insufficient_tokens') {
           // 网关按 max_tokens 为在途请求预留额度：还有别的在途请求就等它结算
@@ -271,19 +269,5 @@ export function createClient({ baseUrl, apiKey, roles, signal, fetch: fetcher = 
       }
       throw new Error(problem);
     });
-  }
-
-  return { call, usage };
-}
-
-const bytes = b64 => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
-
-/** 用访问码解开 config 里的加密 Key（PBKDF2-SHA256 → AES-GCM）。 */
-export async function openVault(vault, code) {
-  const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveKey']);
-  const key = await crypto.subtle.deriveKey(
-    { name: 'PBKDF2', hash: 'SHA-256', salt: bytes(vault.salt), iterations: vault.iterations },
-    material, { name: 'AES-GCM', length: 256 }, false, ['decrypt']);
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes(vault.iv) }, key, bytes(vault.data));
-  return new TextDecoder().decode(plain);
+  };
 }

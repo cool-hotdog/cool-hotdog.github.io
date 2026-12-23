@@ -125,12 +125,6 @@ GitHub Pages 使用 `.github/workflows/deploy.yml`：拉取请求运行测试、
 
 ## 课件练习 `/practice/`
 
-页面在 `site/practice.mjs`，逻辑与提示词在 `site/assets/practice/`。没有后端：浏览器把 PDF 页面转成图片，直接请求 `config.json` 里的模型网关。pdf.js 与 KaTeX 放在 `site/assets/vendor/`，构建不需要额外依赖。
+页面在 `site/practice.mjs`，浏览器端在 `site/assets/practice/`，pdf.js 与 KaTeX 放在 `site/assets/vendor/`（构建不需要额外依赖）。浏览器把 PDF 页面转成图片交给后端，页面上不出现任何 Key。
 
-配置或更换 Key（仓库公开，只存加密后的密文）：
-
-```bash
-PRACTICE_KEY=... node scripts/set-practice-key.mjs   # 打印随机访问码
-```
-
-拿到访问码的人能从浏览器里取出 Key，请使用单独的、限额的 Key。
+后端是 `server/practice-server.mjs`，部署在 VPS 上，用环境变量 `PRACTICE_API_KEY` 读取 Key（绝不入库），经 Cloudflare 临时隧道对外。`site/assets/practice/config.json` 的 `apiBase` 是隧道地址；**隧道重启后地址会变，需要更新这里并推送**。每日 token 上限用 `PRACTICE_DAILY_TOKENS` 调整。

@@ -98,19 +98,50 @@ async function pageParts(numbers) {
   ]);
 }
 
-async function apiKey() {
-  const own = $('own-key')?.value.trim();
-  if (own) return own;
-  const code = $('code').value.trim();
-  if (config.vault) {
-    if (!code) throw new Error('请输入访问码。');
-    try {
-      const key = await core.openVault(config.vault, code);
-      sessionStorage.setItem('practice-code', code);
-      return key;
-    } catch { throw new Error('访问码不对。'); }
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
+async function api(path, options = {}) {
+  const res = await fetch(config.apiBase + path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const error = new Error(data.error || `出题服务出错（HTTP ${res.status}）`);
+    error.status = res.status;
+    throw error;
   }
-  throw new Error('本站还没有配置访问码，请在“使用自己的 API Key”里填入算力市场 Key。');
+  return data;
+}
+
+// 出题和核验在后端跑，这里提交任务后轮询结果
+async function job(body, signal, meter) {
+  let id;
+  try {
+    ({ id } = await api('/api/jobs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal }));
+  } catch (error) {
+    if (signal.aborted) throw new core.Stopped();
+    if (error.status === 429 || error.status === 503) throw new core.Fatal(error.message);
+    throw error;
+  }
+  for (let misses = 0; ;) {
+    await pause(2000);
+    if (signal.aborted) {
+      api('/api/jobs/' + id, { method: 'DELETE' }).catch(() => {});
+      throw new core.Stopped();
+    }
+    let state;
+    try { state = await api('/api/jobs/' + id); misses = 0; }
+    catch (error) {
+      if (error.status === 404 || ++misses > 10) throw new Error('和出题服务的连接断开了');
+      continue;
+    }
+    if (state.status === 'pending') continue;
+    meter(state.tokens || 0);
+    if (state.status === 'done') return state.result;
+    throw state.fatal ? new core.Fatal(state.error) : new Error(state.error);
+  }
+}
+
+async function pageData(numbers) {
+  return Promise.all(numbers.map(async no => ({ no, image: await pageImage(pages[no - 1]) })));
 }
 
 async function generate() {
@@ -119,25 +150,17 @@ async function generate() {
   if (!(want >= 1 && want <= 50)) return say('run-status', '题目数量请填 1–50。', true);
   const level = document.querySelector('input[name=level]:checked').value;
   const controller = running = new AbortController();
+  const signal = controller.signal;
   $('start').disabled = true;
-  let key;
-  try { key = await apiKey(); }
-  catch (error) {
-    running = null;
-    $('start').disabled = false;
-    return say('run-status', error.message, true);
-  }
-  const roles = structuredClone(config.roles);
-  if (level === '高阶') roles.gen.max_tokens = config.highLevelGenMaxTokens;
-  const client = core.createClient({ baseUrl: config.baseUrl, apiKey: key, roles, signal: controller.signal });
 
   reset();
   $('stop').hidden = false;
   $('results').hidden = false;
   const started = Date.now();
-  let generated = 0, passed = 0, failures = 0, fatal = null, lastProblem = '';
-  const status = () => say('run-status',
-    `已通过 ${passed} / ${want} 题 · 候选 ${generated} 道 · 用时 ${Math.round((Date.now() - started) / 1000)} 秒 · ${(client.usage.tokens / 10000).toFixed(1)} 万 token`);
+  let generated = 0, passed = 0, failures = 0, fatal = null, lastProblem = '', tokens = 0;
+  const meter = n => { tokens += n; };
+  const spent = () => `用时 ${Math.round((Date.now() - started) / 1000)} 秒`;
+  const status = () => say('run-status', `已通过 ${passed} / ${want} 题 · 候选 ${generated} 道 · ${spent()}`);
   const ticker = setInterval(status, 1000);
   status();
 
@@ -149,21 +172,18 @@ async function generate() {
     console.warn(error);
   };
 
-  async function verify(q, options) {
-    if (passed >= want || controller.signal.aborted) return;
+  const checking = core.limiter(6); // 凑够题数后，排队中的候选不再核验，省额度
+  async function verify(q) {
+    if (passed >= want || signal.aborted) return;
     const numbers = [...new Set(q.pages)].sort((a, b) => a - b).slice(0, 6);
-    const [blind, review] = await Promise.all([
-      client.call('blind', core.blindPrompt(core.publicText(q, options, false))),
-      client.call('review', [...await pageParts(numbers), { type: 'text', text: core.reviewPrompt(core.publicText(q, options, true), level) }]),
-    ]);
-    const bad = core.judge(options, blind, review, level, config.levelTolerance);
+    const { bad } = await job({ type: 'verify', level, question: q, pages: await pageData(numbers) }, signal, meter);
     if (bad.length) return console.info('丢弃：', q.topic, bad);
     if (passed >= want) return;
     passed++;
     const item = {
-      topic: String(q.topic || ''), summary: String(q.summary || ''),
-      stem: String(q.stem).replace(core.SUFFIX, '').trim() + core.SUFFIX,
-      options, refs: numbers.map(n => ({ file: pages[n - 1].file, page: pages[n - 1].page, no: n })),
+      topic: q.topic, summary: q.summary,
+      stem: q.stem.replace(core.SUFFIX, '').trim() + core.SUFFIX,
+      options: q.options, refs: numbers.map(n => ({ file: pages[n - 1].file, page: pages[n - 1].page, no: n })),
     };
     items.push(item);
     show(item);
@@ -173,40 +193,39 @@ async function generate() {
 
   const used = new Set();
   const topics = [];
+  const generating = core.limiter(3);
   try {
-    for (let wave = 0; wave < WAVES && passed < want && !controller.signal.aborted; wave++) {
+    for (let wave = 0; wave < WAVES && passed < want && !signal.aborted; wave++) {
       const chunks = core.plan(pages.length, Math.ceil((want - passed) * (level === '高阶' ? 2.2 : 1.8)), used);
       chunks.forEach(c => used.add(c.index));
       const avoid = topics.slice(-30);
       const checks = [];
-      await Promise.all(chunks.map(async chunk => {
+      await Promise.all(chunks.map(chunk => generating(async () => {
         try {
-          if (passed >= want) return;
-          const content = [...await pageParts(chunk.pages), { type: 'text', text: core.genPrompt(chunk.n, level, avoid) }];
-          const reply = await client.call('gen', content);
-          for (const q of Array.isArray(reply.questions) ? reply.questions : []) {
-            if (core.checkShape(q, new Set(chunk.pages))) continue;
+          if (passed >= want || signal.aborted) return;
+          const { questions } = await job({ type: 'gen', level, n: chunk.n, avoid, pages: await pageData(chunk.pages) }, signal, meter);
+          for (const q of questions) {
             generated++;
             if (q.topic) topics.push(q.topic);
-            checks.push(verify(q, core.shuffled(q.options)).catch(fail));
+            checks.push(checking(() => verify(q)).catch(fail));
           }
           status();
         } catch (error) { fail(error); }
-      }));
+      })));
       await Promise.all(checks);
-      if (!generated && failures) break; // 一轮全部失败，不再重复花钱
+      if (!generated && failures) break; // 一轮全部失败，不再重复花额度
     }
   } finally {
     clearInterval(ticker);
     running = null;
     $('stop').hidden = true;
     $('start').disabled = !pages.length;
+    console.info('本次消耗 token', tokens);
   }
-  const spent = `用时 ${Math.round((Date.now() - started) / 1000)} 秒，${(client.usage.tokens / 10000).toFixed(1)} 万 token`;
-  if (fatal) say('run-status', `${fatal.message}。已通过 ${passed} 题（${spent}）。`, true);
-  else if (controller.signal.aborted) say('run-status', `已停止。保留 ${passed} 题（${spent}）。`);
-  else if (!passed) say('run-status', `没有题目通过核验（${spent}）。${lastProblem ? '最后一个错误：' + lastProblem : '换一份课件或换个层级再试。'}`, true);
-  else say('run-status', passed < want ? `只有 ${passed} 题通过核验（要 ${want} 题），${spent}。` : `出题完成：${passed} 题，${spent}。`);
+  if (fatal) say('run-status', `${fatal.message.replace(/。$/, '')}。已通过 ${passed} 题（${spent()}）。`, true);
+  else if (signal.aborted) say('run-status', `已停止。保留 ${passed} 题（${spent()}）。`);
+  else if (!passed) say('run-status', `没有题目通过核验（${spent()}）。${lastProblem ? '最后一个错误：' + lastProblem : '换一份课件或换个层级再试。'}`, true);
+  else say('run-status', passed < want ? `只有 ${passed} 题通过核验（要 ${want} 题），${spent()}。` : `出题完成：${passed} 题，${spent()}。`);
 }
 
 function reset() {
@@ -306,9 +325,6 @@ function restore() {
 
 async function init() {
   config = await (await fetch('/assets/practice/config.json', { cache: 'no-store' })).json();
-  $('code-row').hidden = !config.vault;
-  if (!config.vault) $('own').open = true;
-  $('code').value = sessionStorage.getItem('practice-code') || '';
   $('files').addEventListener('change', e => addFiles(e.target.files));
   const drop = $('drop');
   for (const type of ['dragenter', 'dragover']) drop.addEventListener(type, e => { e.preventDefault(); drop.classList.add('over'); });
@@ -318,6 +334,7 @@ async function init() {
   $('stop').addEventListener('click', () => running?.abort());
   $('submit-all').addEventListener('click', () => [...$('questions').children].forEach(box => box.grade()));
   restore();
+  if (!config.apiBase || !(await fetch(config.apiBase + '/health').then(r => r.ok, () => false))) say('run-status', '出题服务现在连不上，请稍后再试或联系页面作者。', true);
 }
 
 init().catch(error => say('run-status', '页面加载失败：' + error.message, true));

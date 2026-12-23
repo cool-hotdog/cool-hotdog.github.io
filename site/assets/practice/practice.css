@@ -5,8 +5,7 @@
 .practice h2{font-size:16px;margin:0 0 12px}
 .practice .meta{font-size:13px;color:var(--muted)}
 .practice .error{color:var(--accent);font-weight:600}
-.practice input[type=password],.practice input[type=number]{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
-.practice input[type=password]{width:min(360px,100%)}
+.practice input[type=number]{font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
 .practice input[type=number]{width:90px}
 .practice .drop{display:block;border:1.5px dashed var(--line);border-radius:10px;padding:26px 16px;text-align:center;cursor:pointer}
 .practice .drop.over{border-color:var(--green);background:var(--panel)}
