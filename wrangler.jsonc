@@ -8,6 +8,6 @@
   "preview_urls": false,
   "durable_objects": { "bindings": [{ "name": "PRACTICE", "class_name": "PracticeRoom" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PracticeRoom"] }],
-  "vars": { "DAILY_TOKENS": "1500000" },
+  "vars": { "DAILY_TOKENS": "150000000" },
   "observability": { "enabled": true }
 }

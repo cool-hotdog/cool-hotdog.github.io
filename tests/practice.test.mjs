@@ -99,3 +99,28 @@ test('server builds prompts itself, keeps the key private and enforces limits', 
     assert.equal((await post(gen)).status, 429); // 当日额度用完
   } finally { server.close(); }
 });
+
+test('each IP gets at most hourlyQuestions passed questions per hour', async () => {
+  const opts = [...'ABCDE'].map(id => ({ id, content: 'c' + id, isCorrect: id === 'A', explanation: 'e' }));
+  const review = { options: opts.map(o => ({ id: o.id, truth: o.isCorrect, explanation_ok: true, steps: 1 })), self_contained: true, ambiguous: false, redundant: false, trivial: false };
+  const model = async (url, init) => { await new Promise(r => setTimeout(r, 100)); return reply(200, { choices: [{ message: { content: JSON.stringify(JSON.parse(init.body).model.startsWith('deepseek') ? { selected: ['A'], ambiguity: '' } : review) } }] }); };
+  const server = createServer({ apiKey: 'k', fetch: model, wait: 1, hourlyQuestions: 2 });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = { origin: 'https://cool-hotdog.github.io' };
+  const post = () => fetch(base + '/api/jobs', { method: 'POST', headers, body: JSON.stringify({ type: 'verify', level: '低阶', question: { stem: '题', options: opts }, pages: [{ no: 1, image: 'data:image/jpeg;base64,AAAA' }] }) });
+  const result = async id => {
+    for (;;) {
+      const state = await (await fetch(`${base}/api/jobs/${id}`, { headers })).json();
+      if (state.status !== 'pending') { assert.equal(state.status, 'done', JSON.stringify(state)); return state.result; }
+      await new Promise(r => setTimeout(r, 5));
+    }
+  };
+  try {
+    const ids = [];
+    for (let i = 0; i < 3; i++) ids.push((await (await post()).json()).id); // 三道同时核验
+    const results = await Promise.all(ids.map(result));
+    assert.equal(results.filter(r => !r.bad.length).length, 2);
+    assert.equal((await post()).status, 429);
+  } finally { server.close(); }
+});
