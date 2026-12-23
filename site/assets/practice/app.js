@@ -230,6 +230,7 @@ async function api(path, options = {}) {
   if (!res.ok) {
     const error = new Error(data.error || `出题服务出错（HTTP ${res.status}）`);
     error.status = res.status;
+    error.retry = data.retry === true;
     throw error;
   }
   return data;
@@ -239,10 +240,15 @@ async function api(path, options = {}) {
 async function job(body, signal, meter) {
   if (signal.aborted) throw new core.Stopped();
   let id;
-  try {
+  for (let waits = 0; !id;) try {
     ({ id } = await api('/api/jobs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
   } catch (error) {
     if (signal.aborted) throw new core.Stopped();
+    if (error.retry && ++waits <= 60) { // 同一网络的并发满了：最多排队等 10 分钟
+      await pause(10000, signal);
+      if (signal.aborted) throw new core.Stopped();
+      continue;
+    }
     if (error.status === 429 || error.status === 503) throw new core.Fatal(error.message);
     throw error;
   }

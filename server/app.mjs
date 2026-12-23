@@ -16,7 +16,7 @@ const MB = 1024 * 1024;
 const IMAGE = /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/;
 
 class Bad extends Error {
-  constructor(message, status = 400) { super(message); this.status = status; }
+  constructor(message, status = 400, retry = false) { super(message); this.status = status; this.retry = retry; }
 }
 
 const need = (ok, message) => { if (!ok) throw new Bad(message); };
@@ -40,13 +40,21 @@ const pageParts = (pages, kind) => pages.flatMap(p => [
   { type: 'image_url', image_url: { url: p.image } },
 ]);
 
+/** 限额按谁算：IPv6 用户能在自己的 /64 网段里随意换地址，所以只看前 64 位。 */
+export function clientOf(ip) {
+  if (!ip.includes(':') || ip.includes('.')) return ip;
+  const [head, tail] = ip.split('::').map(part => part.split(':').filter(Boolean));
+  const groups = tail ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail] : head;
+  return groups.slice(0, 4).map(g => g.toLowerCase().replace(/^0+(?=.)/, '')).join(':') + '::/64';
+}
+
 async function sameSecret(a, b) {
   const digest = async s => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))).join();
   return await digest(a) === await digest(b);
 }
 
 export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
-  dailyTokens = 1_500_000, hourlyPerIp = 200, hourlyQuestions = 50, hourlyLayouts = 200, maxJobs = 60, idleMs = 180000, spent: saved, onSpend = () => {}, fetch, wait, layoutPoll }) {
+  dailyTokens = 1_500_000, hourlyPerIp = 200, hourlyQuestions = 50, hourlyLayouts = 200, maxJobs = 60, maxJobsPerIp = 18, idleMs = 180000, spent: saved, onSpend = () => {}, fetch, wait, layoutPoll }) {
   const key = String(apiKey || '').trim(); // 后台粘贴密钥容易带上空格或换行
   const call = core.createClient({ baseUrl, apiKey: key, roles: ROLES, fetch, wait });
   const highCall = core.createClient({ baseUrl, apiKey: key, roles: { ...ROLES, gen: { ...ROLES.gen, max_tokens: 8000 } }, fetch, wait });
@@ -147,11 +155,14 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
   async function createJob(ip, body) {
     const task = Object.hasOwn(tasks, body?.type) ? tasks[body.type] : null;
     need(task, '任务类型不对');
-    const job = { status: 'pending', tokens: 0, seen: Date.now(), controller: new AbortController() };
+    const job = { ip, status: 'pending', tokens: 0, seen: Date.now(), controller: new AbortController() };
     const run = await task(body, { signal: job.controller.signal, meter: meter(job) });
     const layout = body.type === 'layout';
     if (!layout && budgetLeft() <= 0) throw new Bad('今天的出题额度已用完，明天再来。', 429);
-    if ([...jobs.values()].filter(j => j.status === 'pending').length >= maxJobs) throw new Bad('现在出题的人太多，请稍后再试。', 503);
+    const pending = [...jobs.values()].filter(j => j.status === 'pending');
+    // 一个页面最多同时 13 个任务（3 出题 + 6 核验 + 4 识别）。同一网络的人共用 IP，所以超了是让页面等，不是报错
+    if (pending.filter(j => j.ip === ip).length >= maxJobsPerIp) throw new Bad('你所在的网络同时出题太多，请稍后再试。', 429, true);
+    if (pending.length >= maxJobs) throw new Bad('现在出题的人太多，请稍后再试。', 503);
     const full = `每小时最多出 ${hourlyQuestions} 道题，请稍后再试。`;
     if (!layout && recentPassed(ip).length >= hourlyQuestions) throw new Bad(full, 429);
     if (layout) limitIp(ip, layoutHits, hourlyLayouts); else limitIp(ip, hits, hourlyPerIp);
@@ -168,7 +179,7 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
       Object.assign(job, { status: 'done', result });
     }, error => {
       if (!(error instanceof core.Stopped)) console.error(body.type, error.message);
-      Object.assign(job, { status: 'error', fatal: error instanceof core.Fatal, error: error instanceof core.Fatal ? error.message : '模型调用失败' });
+      Object.assign(job, { status: 'error', fatal: error instanceof core.Fatal, error: error instanceof core.Fatal || body.type === 'layout' ? String(error.message).slice(0, 200) : '模型调用失败' });
     });
     return { id };
   }
@@ -225,7 +236,7 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
       if (!allowed) return send(403, { error: '来源不允许' });
       if (method === 'OPTIONS') return send(204);
       if (method === 'POST' && path === '/api/jobs') {
-        return send(200, await createJob(ip, parseBody(await readBody())));
+        return send(200, await createJob(clientOf(ip), parseBody(await readBody())));
       }
       const id = path.match(/^\/api\/jobs\/([0-9a-f-]{36})$/)?.[1];
       const job = id && jobs.get(id);
@@ -236,7 +247,7 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
       return send(200, { status, result, error, fatal, tokens });
     } catch (error) {
       if (!(error instanceof Bad)) console.error(error);
-      return send(error.status || 500, { error: error instanceof Bad ? error.message : '服务器错误' });
+      return send(error.status || 500, { error: error instanceof Bad ? error.message : '服务器错误', ...(error.retry ? { retry: true } : {}) });
     }
   }
 

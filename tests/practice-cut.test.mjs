@@ -128,4 +128,12 @@ test('layout jobs: separate limit, no token spend, refused when not configured',
     assert.doesNotMatch(JSON.stringify(state), /secret-token/);
     assert.equal((await post(body)).status, 429);
   });
+  const denied = async () => reply(401, { code: 401, msg: 'Unauthorized' });
+  await run({ layoutToken: 'secret-token', fetch: denied, layoutPoll: 1 }, async (post, get) => {
+    const { id } = await (await post(body)).json();
+    let state;
+    for (let i = 0; i < 100 && state?.status !== 'error'; i++) { await new Promise(r => setTimeout(r, 5)); state = await get('/api/jobs/' + id); }
+    assert.match(state.error, /HTTP 401/); // 原因说清楚，但不带令牌
+    assert.doesNotMatch(JSON.stringify(state), /secret-token/);
+  });
 });

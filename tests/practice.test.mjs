@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from '../server/practice-server.mjs';
+import { clientOf } from '../server/app.mjs';
 import * as core from '../site/assets/practice/core.js';
 
 const options = 'ABCDE'.split('').map((id, i) => ({ id, content: '选项' + id, isCorrect: i < 2, explanation: '解析' }));
@@ -148,4 +149,40 @@ test('each IP gets at most hourlyQuestions passed questions per hour', async () 
     assert.ok(results.every(r => Boolean(r.question) === !r.bad.length)); // 越过上限的那道不给内容
     assert.equal((await verify(questions[3])).status, 429);
   } finally { server.close(); }
+});
+
+test('one IP cannot take every slot, and gets its slots back', async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const model = async () => { await gate; return reply(200, { choices: [{ message: { content: '{"questions":[]}' } }] }); };
+  const server = createServer({ apiKey: 'k', fetch: model, wait: 1, maxJobs: 3, maxJobsPerIp: 2 });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}/api/jobs`;
+  const origin = 'https://cool-hotdog.github.io';
+  const post = async ip => {
+    const res = await fetch(base, { method: 'POST', headers: { origin, 'cf-connecting-ip': ip }, body: JSON.stringify({ type: 'gen', level: '低阶', n: 1, pages: [{ no: 1, image: 'data:image/jpeg;base64,AAAA' }] }) });
+    return { status: res.status, ...(await res.json()) };
+  };
+  try {
+    const first = await post('2001:db8:0:1::1');
+    assert.equal((await post('2001:db8:0:1::2')).status, 200);
+    const full = await post('2001:db8:0:1:ffff::3'); // 同一 /64 换地址也算同一个
+    assert.deepEqual([full.status, full.retry], [429, true]);
+    assert.equal((await post('5.6.7.8')).status, 200); // 别的 IP 不受影响
+    const crowded = await post('9.9.9.9'); // 全站上限仍在，且不让页面排队
+    assert.deepEqual([crowded.status, crowded.retry], [503, undefined]);
+    await fetch(`${base}/${first.id}`, { method: 'DELETE', headers: { origin } });
+    assert.equal((await post('2001:db8:0:1::4')).status, 200); // 停掉一个就空出一个
+    release();
+    await new Promise(r => setTimeout(r, 50));
+    assert.equal((await post('2001:db8:0:1::5')).status, 200); // 跑完也空出来
+  } finally { release(); server.close(); }
+});
+
+test('clientOf groups IPv6 by /64 and leaves IPv4 alone', () => {
+  assert.equal(clientOf('1.2.3.4'), '1.2.3.4');
+  assert.equal(clientOf('::ffff:1.2.3.4'), '::ffff:1.2.3.4');
+  assert.equal(clientOf('2001:DB8::1'), '2001:db8:0:0::/64');
+  assert.equal(clientOf('2001:0db8:0000:0000:1:2:3:4'), '2001:db8:0:0::/64');
+  assert.notEqual(clientOf('2001:db8:0:1::1'), clientOf('2001:db8:0:2::1'));
 });
