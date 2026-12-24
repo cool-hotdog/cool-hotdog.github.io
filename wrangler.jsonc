@@ -5,7 +5,7 @@
   "main": "worker/index.mjs",
   "compatibility_date": "2026-12-01",
   "workers_dev": true,
-  "preview_urls": false,
+  "preview_urls": true, // 给开发分支用，见 wrangler.preview.jsonc
   "durable_objects": { "bindings": [{ "name": "PRACTICE", "class_name": "PracticeRoom" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PracticeRoom"] }],
   "vars": { "DAILY_TOKENS": "150000000" },

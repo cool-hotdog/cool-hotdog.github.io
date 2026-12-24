@@ -1,0 +1,19 @@
+// 开发环境：非 main 分支推送后，Cloudflare Worker Previews 用这份配置部署一套独立的 /practice/（页面和后端同一个地址）。
+// 后台的 Preview command：npx wrangler preview --config wrangler.preview.jsonc
+// 每个分支自动有自己的 Durable Object（题库、用量），碰不到生产；密钥在后台 Previews Base 里另配。生产用 wrangler.jsonc。
+{
+  "name": "cool-hotdog-github-io",
+  "main": "worker/index.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": true,
+  "build": { "command": "node scripts/build-preview.mjs" },
+  "assets": { "directory": ".local/preview" },
+  "durable_objects": { "bindings": [{ "name": "PRACTICE", "class_name": "PracticeRoom" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PracticeRoom"] }],
+  "previews": {
+    "vars": { "APP_ENV": "preview", "DAILY_TOKENS": "5000000" },
+    "durable_objects": { "bindings": [{ "name": "PRACTICE", "class_name": "PracticeRoom" }] },
+    "observability": { "enabled": true }
+  }
+}

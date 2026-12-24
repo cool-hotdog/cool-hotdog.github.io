@@ -2,9 +2,17 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createApp, MAX_BODY, tooLarge } from '../server/app.mjs';
 
+// 开发环境（wrangler.preview.jsonc）：页面和接口同一个地址，只认自己的页面，也不做难度盲测
+const SELF = 'self';
+const sameOrigin = (request, url) => {
+  const origin = request.headers.get('origin'); // 同源的 GET 不带 Origin
+  return origin ? origin === url.origin : request.headers.get('sec-fetch-site') === 'same-origin';
+};
+
 export class PracticeRoom extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.preview = env.APP_ENV === 'preview';
     ctx.blockConcurrencyWhile(async () => {
       this.app = createApp({
         apiKey: env.PRACTICE_API_KEY,
@@ -15,7 +23,7 @@ export class PracticeRoom extends DurableObject {
         dailyTokens: Number(env.DAILY_TOKENS) || undefined,
         spent: await ctx.storage.get('spent'),
         onSpend: value => ctx.storage.put('spent', value),
-        schedule: ms => this.schedule(ms),
+        ...(this.preview ? { origins: [SELF] } : { schedule: ms => this.schedule(ms) }),
       });
     });
   }
@@ -38,7 +46,7 @@ export class PracticeRoom extends DurableObject {
       path: url.pathname,
       query: url.searchParams,
       authorization: request.headers.get('authorization'),
-      origin: request.headers.get('origin'),
+      origin: this.preview ? (sameOrigin(request, url) ? SELF : null) : request.headers.get('origin'),
       ip: request.headers.get('cf-connecting-ip') || 'unknown',
       readBody: async () => {
         if (Number(request.headers.get('content-length')) > MAX_BODY) throw tooLarge();
