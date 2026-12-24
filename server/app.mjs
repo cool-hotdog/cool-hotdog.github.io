@@ -62,7 +62,7 @@ async function sameSecret(a, b) {
 
 export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
   dailyTokens = 1_500_000, hourlyPerIp = 600, hourlyQuestions = 50, hourlyLayouts = SCAN_HOURLY, maxJobs = 120, maxJobsPerIp = 18, idleMs = 180000, holdMs = 20000, highThinking = true, spent: saved, onSpend = () => {}, fetch, wait, layoutPoll,
-  schedule = () => {}, blindDelay = 30000, blindBatch = 2, blindBackoff = 1800000 }) {
+  schedule = () => {}, blindDelay = 30000, blindBatch = 2, blindBackoff = 1800000, quietMs = 60000 }) {
   const key = String(apiKey || '').trim(); // 后台粘贴密钥容易带上空格或换行
   // 盲测和同学出题用同一个客户端：同一模型的在途请求要一起算，额度预留不足时才知道该等
   const call = core.createClient({ baseUrl, apiKey: key, roles: { ...ROLES, ...PANEL_ROLES }, fetch, wait });
@@ -202,6 +202,12 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
     } catch (error) { console.error('题目入库失败', error); } // 不影响同学做题
   }
 
+  // 盲测要等同学的题出完：没有进行中的任务，且最后一个任务开始、结束或取消后安静了 quietMs。
+  // 出题过程中页面一直挂着任务，所以这段时间就是全站都没人在出题
+  let lastJobAt = 0;
+  const touch = () => { lastJobAt = Date.now(); };
+  const busyFor = () => ([...jobs.values()].some(j => j.status === 'pending') ? quietMs : Math.max(0, lastJobAt + quietMs - Date.now()));
+
   let blinding = false;
   /**
    * 给存档里待测的题做难度盲测，一次 blindBatch 道。由运行环境按 schedule 定时调用；
@@ -211,6 +217,9 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
     if (!bank) return null;
     if (blinding) return blindDelay;
     if (budgetLeft() <= 0) return 3600000;
+    if (!bank.blindPending()) return null;
+    const wait = busyFor();
+    if (wait) return wait;
     blinding = true;
     try {
       const rows = bank.claimBlind(blindBatch);
@@ -255,6 +264,7 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
     if (layout) limitIp(ip, layoutHits, hourlyLayouts, `同一网络每小时最多识别 ${hourlyLayouts} 个扫描页，请一小时后再上传。`); else limitIp(ip, hits, hourlyPerIp);
     const id = crypto.randomUUID();
     jobs.set(id, job);
+    touch();
     watch();
     job.finished = run().then(result => {
       if (body.type === 'verify' && !result.bad.length) {
@@ -268,7 +278,9 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
         result = { same: result.same };
       }
       Object.assign(job, { status: 'done', result });
+      touch();
     }, error => {
+      touch();
       if (!(error instanceof core.Stopped)) console.error(body.type, error.message);
       Object.assign(job, { status: 'error', fatal: error instanceof core.Fatal, error: error instanceof core.Fatal || body.type === 'layout' ? String(error.message).slice(0, 200) : '模型调用失败' });
     });
@@ -333,7 +345,7 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
       const id = path.match(/^\/api\/jobs\/([0-9a-f-]{36})$/)?.[1];
       const job = id && jobs.get(id);
       if (!job) return send(404, { error: '任务不存在' });
-      if (method === 'DELETE') { job.controller.abort(); jobs.delete(id); return send(200, {}); }
+      if (method === 'DELETE') { job.controller.abort(); jobs.delete(id); touch(); return send(200, {}); }
       job.seen = Date.now();
       // 长轮询：结果一出来就返回，不用客户端反复来问
       if (query.get('wait') && job.status === 'pending') {

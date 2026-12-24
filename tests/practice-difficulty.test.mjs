@@ -28,12 +28,12 @@ async function start(state, extra = {}) {
       calls.push({ model, thinking: thinking.type === 'enabled', max_tokens, prompt: last });
       if (state.broke) return { status: 402, text: async () => '{}' };
       out = state.panel(model, thinking.type === 'enabled', right);
-    } else if (last.includes('出题要求：')) out = { questions: [{ topic: '考点甲', summary: 's', stem: '题干', pages: [3], options }] };
+    } else if (last.includes('出题要求：')) { await state.hold; out = { questions: [{ topic: '考点甲', summary: 's', stem: '题干', pages: [3], options }] }; }
     else if (model.startsWith('deepseek')) out = { selected: right, ambiguity: '' };
     else out = { options: 'ABCDE'.split('').map(id => ({ id, truth: right.includes(id), explanation_ok: true, steps: 1 })), self_contained: true, ambiguous: false, redundant: false, trivial: false, labels: state.labels };
     return { status: 200, text: async () => JSON.stringify({ choices: [{ message: { content: JSON.stringify(out) } }], usage: { total_tokens: 10 } }) };
   };
-  const server = createServer({ apiKey: 'k', bankToken: 'secret', fetch: fetchModel, wait: 1, blindDelay: 1, blindBackoff: 1, ...extra });
+  const server = createServer({ apiKey: 'k', bankToken: 'secret', fetch: fetchModel, wait: 1, blindDelay: 1, blindBackoff: 1, quietMs: 0, ...extra });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${server.address().port}`;
   const job = async body => {
@@ -54,7 +54,7 @@ async function start(state, extra = {}) {
     }
     assert.fail('盲测没有在规定时间内到达预期状态');
   };
-  return { server, make, bank, until, calls };
+  return { server, job, make, bank, until, calls };
 }
 
 const labels = { difficulty: 2, category: '概率统计', points: ['贝叶斯公式'], material: '课件' };
@@ -105,6 +105,26 @@ test('banked questions are blind-tested in the background and the measured stars
     assert.deepEqual([await count('?difficultySource=blind'), await count('?keyCheck=1'), await count('?keyCheck=0'), await count('?difficulty=4')], [1, 1, 0, 1]);
     await new Promise(r => setTimeout(r, 30));
     assert.equal(calls.length, 8); // 测过的不再测
+  } finally { server.close(); }
+});
+
+test('testing waits until nobody is generating questions, then a quiet spell', async () => {
+  const state = { labels, panel: mixed };
+  const { server, job, make, until, calls } = await start(state, { quietMs: 150 });
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  try {
+    await make(); // 第一道已入库
+    let release;
+    state.hold = new Promise(r => { release = r; });
+    const next = job({ type: 'gen', n: 1 }); // 同一套题还在出
+    await sleep(300);
+    assert.equal(calls.length, 0);
+    release();
+    await next;
+    await sleep(60);
+    assert.equal(calls.length, 0); // 刚出完，还在安静期内
+    await until(x => x.blindState === 'done');
+    assert.equal(calls.length, 8);
   } finally { server.close(); }
 });
 
