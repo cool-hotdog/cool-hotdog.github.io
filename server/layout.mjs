@@ -1,4 +1,6 @@
 // 扫描件的版面识别：调用 PaddleOCR 官方接口（PaddleOCR-VL-1.8，内含 PP-DocLayoutV4）。接口不允许网页跨域调用，结果地址也是，只能由后端转。
+import { Fatal } from '../site/assets/practice/core.js';
+
 const JOBS = 'https://paddleocr.aistudio-app.com/api/v2/ocr/jobs';
 const MODEL = 'PaddleOCR-VL-1.8';
 const OPTIONS = { useDocOrientationClassify: false, useDocUnwarping: false, useChartRecognition: false, visualize: false };
@@ -38,6 +40,7 @@ export function createLayout({ token, fetch: fetcher = globalThis.fetch, poll = 
       const data = await res.json().catch(() => ({}));
       id = data.data?.jobId;
       if (id) break;
+      if (data.code === 12001) throw new Fatal('飞桨今天的识别额度已用完，请明天再上传');
       const busy = res.status === 429 || res.status >= 500 || data.code === 10010;
       if (!busy || attempt >= 3) throw new Error(`版面识别提交失败（HTTP ${res.status}，${data.code ?? ''} ${data.msg ?? ''}）`);
       await pause(poll * 2 ** (attempt + 1), signal);

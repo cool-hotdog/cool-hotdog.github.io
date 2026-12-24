@@ -1,5 +1,6 @@
 // /practice/：课件练习页。交互逻辑在 site/assets/practice/。
 import { renderStats, statsHead } from './stats.mjs';
+import { SCAN_HOURLY, SCAN_PAGES } from './assets/practice/scan.js';
 
 const count = [5, 10, 20, 30].map(n => `<option value="${n}"></option>`).join('');
 const level = [['低阶', '低阶（考察基础概念）'], ['高阶', '高阶（考察推导）'], ['混合', '混合']]
@@ -12,7 +13,7 @@ export function renderPractice() {
 <p class="meta">除了用于判断题目领域，您上传的文件将不会有其他用途。AI生成的题目有可能用于改进用户体验和学术研究</p>
 
 <section class="card"><h2>1. 上传资料</h2>
-<label class="drop" id="drop">点击选择或拖入 PDF（可多选）<br><span class="meta">单个不超过 200 MB，合计不超过 300 MB；PPT 请先另存为 PDF。笔记和试卷会按段落、题号切开；其中的扫描页会发给百度飞桨识别版面</span><input id="files" type="file" accept="application/pdf,.pdf" multiple></label>
+<label class="drop" id="drop">点击选择或拖入 PDF（可多选）<br><span class="meta">单个不超过 200 MB，合计不超过 300 MB；PPT 请先另存为 PDF。笔记和试卷会按段落、题号切开；其中的扫描页会发给百度飞桨识别版面，每份最多识别 ${SCAN_PAGES} 页，同一网络每小时最多 ${SCAN_HOURLY} 页，超出的按空白行切割</span><input id="files" type="file" accept="application/pdf,.pdf" multiple></label>
 <p class="meta" id="file-status" role="status">还没有选择文件。</p><div id="file-list"></div></section>
 
 <section class="card"><h2>2. 出题设置</h2>

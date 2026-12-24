@@ -1,5 +1,6 @@
 // 课件练习页面：读 PDF、调度出题、作答批改。课件只在浏览器里读取，出题用到的页面图片发给模型网关。
 import * as core from './core.js';
+import { SCAN_PAGES, scanError, scanReport } from './scan.js';
 import { KINDS, cut, guessKind, inkSegments, textSegments } from './cut.js';
 import { cropImage, grayPage, pageCanvas } from './render.js';
 import { blocks } from './table.js';
@@ -8,7 +9,6 @@ const PDFJS = '/assets/vendor/pdfjs/';
 const MAX_FILE = 200 * 1024 * 1024;
 const MAX_TOTAL = 300 * 1024 * 1024;
 const MAX_QUESTIONS = 30; // 一次最多出几道，和 site/practice.mjs 的输入框一致
-const MAX_LAYOUT = 60; // 一份文件最多识别多少个扫描页，其余按空白行切
 
 const $ = id => document.getElementById(id);
 const el = (tag, cls, text) => {
@@ -145,34 +145,40 @@ async function prepare() {
   pages = sources.flatMap(s => s.units);
   const total = sources.reduce((s, x) => s + x.pages.length, 0);
   const parts = sources.filter(s => s.kind !== 'slides').reduce((s, x) => s + x.units.length, 0);
-  const rough = sources.some(s => s.kind !== 'slides' && s.pages.some(p => p.rough));
-  say('file-status', `已读取 ${sources.length} 个文件、${total} 页（${sizeText}）${parts ? `，笔记和试卷切成 ${parts} 个片段` : ''}。${rough ? '部分扫描页没能识别，按空白行切割，请看一下预览。' : ''}`);
+  say('file-status', `已读取 ${sources.length} 个文件、${total} 页（${sizeText}）${parts ? `，笔记和试卷切成 ${parts} 个片段` : ''}。${scanReport(sources.filter(s => s.kind !== 'slides'))}`);
   $('start').disabled = !pages.length;
 }
 
-/** 扫描页没有文字层：交后端识别版面，失败就按空白行切。 */
+/** 扫描页没有文字层：交后端识别版面，失败或超过上限就按空白行切，并记下原因。 */
 async function readScans(source, signal) {
   const todo = source.pages.filter(p => p.scan && !p.segments.length);
-  let done = 0, broken = false;
+  let done = 0, stop = '', sent = source.pages.filter(p => p.read).length;
   const slots = core.limiter(4);
-  await Promise.all(todo.map((p, i) => slots(async () => {
+  await Promise.all(todo.map(p => slots(async () => {
     if (signal.aborted) return;
     const { gray, width, height } = await renderQueue(() => grayPage(source.doc, p.page));
     const rough = inkSegments(gray, width, height); // 空白页不用送去识别
-    if (rough.length && i < MAX_LAYOUT && !broken) {
+    let why = stop;
+    if (rough.length && !stop && sent >= SCAN_PAGES) why = `超过每份 ${SCAN_PAGES} 页的识别上限`;
+    else if (rough.length && !stop) {
+      sent++;
       try {
         const image = await renderQueue(() => pageCanvas(source.doc, p.page, 1600).then(c => jpeg(c, 0.8)));
         const result = await job({ type: 'layout', image }, signal, () => {});
         p.segments = result.segments;
+        p.read = p.segments.length > 0;
+        why = '飞桨没有识别出内容';
       } catch (error) {
         if (signal.aborted) return;
         console.warn('版面识别失败', error);
-        if (error instanceof core.Fatal) broken = true; // 没配置或限流：剩下的不再试
+        why = scanError(error);
+        if (error instanceof core.Fatal) stop = why; // 没配置、限流或额度用完：剩下的不再试
       }
     }
     if (!p.segments.length) {
       p.segments = rough;
       p.rough = p.segments.length > 0;
+      p.why = why;
     }
     if (!signal.aborted) say('file-status', `正在识别扫描页版面：${source.file} ${++done} / ${todo.length} 页…`);
   })));

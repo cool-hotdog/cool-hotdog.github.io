@@ -1,6 +1,7 @@
 // 课件练习后端的核心：与运行环境无关，Node（practice-server.mjs）和 Cloudflare Worker（worker/）共用。
 // 提示词在服务端拼，浏览器只能传页面图片和出题参数。出题、核验耗时长，做成任务 + 轮询；没人再来取结果的任务自动中止。
 import * as core from '../site/assets/practice/core.js';
+import { SCAN_HOURLY } from '../site/assets/practice/scan.js';
 import { createBank, labelPrompt, readLabels } from './bank.mjs';
 import { createLayout } from './layout.mjs';
 
@@ -59,7 +60,7 @@ async function sameSecret(a, b) {
 }
 
 export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
-  dailyTokens = 1_500_000, hourlyPerIp = 600, hourlyQuestions = 50, hourlyLayouts = 200, maxJobs = 120, maxJobsPerIp = 18, idleMs = 180000, holdMs = 20000, highThinking = true, spent: saved, onSpend = () => {}, fetch, wait, layoutPoll }) {
+  dailyTokens = 1_500_000, hourlyPerIp = 600, hourlyQuestions = 50, hourlyLayouts = SCAN_HOURLY, maxJobs = 120, maxJobsPerIp = 18, idleMs = 180000, holdMs = 20000, highThinking = true, spent: saved, onSpend = () => {}, fetch, wait, layoutPoll }) {
   const key = String(apiKey || '').trim(); // 后台粘贴密钥容易带上空格或换行
   const call = core.createClient({ baseUrl, apiKey: key, roles: ROLES, fetch, wait });
   const highCall = core.createClient({ baseUrl, apiKey: key, roles: { ...ROLES, gen: { ...ROLES.gen, ...(highThinking ? { thinking: true, effort: 'low', max_tokens: 6000 } : { max_tokens: 4000 }) } }, fetch, wait });
@@ -196,10 +197,10 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
     catch (error) { console.error('题目入库失败', error); } // 不影响同学做题
   }
 
-  function limitIp(ip, hits, max) {
+  function limitIp(ip, hits, max, message = '请求太频繁，请一小时后再试。') {
     const now = Date.now();
     const list = (hits.get(ip) || []).filter(t => now - t < 3600000);
-    if (list.length >= max) throw new Bad('请求太频繁，请一小时后再试。', 429);
+    if (list.length >= max) throw new Bad(message, 429);
     list.push(now);
     hits.set(ip, list);
   }
@@ -217,7 +218,7 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
     if (pending.length >= maxJobs) throw new Bad('现在出题的人太多，请稍后再试。', 503);
     const full = `每小时最多出 ${hourlyQuestions} 道题，请稍后再试。`;
     if (!layout && recentPassed(ip).length >= hourlyQuestions) throw new Bad(full, 429);
-    if (layout) limitIp(ip, layoutHits, hourlyLayouts); else limitIp(ip, hits, hourlyPerIp);
+    if (layout) limitIp(ip, layoutHits, hourlyLayouts, `同一网络每小时最多识别 ${hourlyLayouts} 个扫描页，请一小时后再上传。`); else limitIp(ip, hits, hourlyPerIp);
     const id = crypto.randomUUID();
     jobs.set(id, job);
     watch();

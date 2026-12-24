@@ -2,6 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cut, guessKind, inkSegments, textSegments } from '../site/assets/practice/cut.js';
 import { createLayout, readLayout } from '../server/layout.mjs';
+import { Fatal } from '../site/assets/practice/core.js';
+import { SCAN_HOURLY, SCAN_PAGES, pageRanges, scanError, scanReport } from '../site/assets/practice/scan.js';
+import { renderPractice } from '../site/practice.mjs';
 import { createServer } from '../server/practice-server.mjs';
 
 const line = (y, text, x0 = 0.1, x1 = 0.45, h = 0.015) => ({ x0, x1, y0: y, y1: y + h, text });
@@ -126,7 +129,9 @@ test('layout jobs: separate limit, no token spend, refused when not configured',
     assert.equal(state.result.segments.length, 3);
     assert.equal(state.tokens, 0);
     assert.doesNotMatch(JSON.stringify(state), /secret-token/);
-    assert.equal((await post(body)).status, 429);
+    const refused = await post(body);
+    assert.equal(refused.status, 429);
+    assert.match((await refused.json()).error, /每小时最多识别 1 个扫描页/);
   });
   const denied = async () => reply(401, { code: 401, msg: 'Unauthorized' });
   await run({ layoutToken: 'secret-token', fetch: denied, layoutPoll: 1 }, async (post, get) => {
@@ -136,4 +141,22 @@ test('layout jobs: separate limit, no token spend, refused when not configured',
     assert.match(state.error, /HTTP 401/); // 原因说清楚，但不带令牌
     assert.doesNotMatch(JSON.stringify(state), /secret-token/);
   });
+});
+
+test('layout client stops when the daily PaddleOCR quota is used up', async () => {
+  let calls = 0;
+  const used = async () => { calls++; return reply(403, { code: 12001, msg: 'limit' }); };
+  await assert.rejects(createLayout({ token: 't', fetch: used, poll: 1 })('AAAA'), e => e instanceof Fatal && /今天的识别额度已用完/.test(e.message));
+  assert.equal(calls, 1);
+});
+
+test('scan report says which pages were not recognised and why', () => {
+  assert.equal(pageRanges([3, 1, 2, 7]), '第 1–3、7 页');
+  assert.equal(pageRanges([1, 3, 5, 7, 9, 11]), '共 6 页');
+  assert.equal(scanError(new TypeError('Failed to fetch')), '网络连接失败');
+  assert.equal(scanError(new Error('请一小时后再上传。')), '请一小时后再上传');
+  const pages = [{ page: 1, read: true }, { page: 2, rough: true, why: '版面识别超时' }, { page: 3, rough: true, why: '超限' }, { page: 4, rough: true, why: '超限' }];
+  assert.equal(scanReport([{ file: 'a.pdf', pages: [{ page: 1, read: true }] }]), '');
+  assert.equal(scanReport([{ file: 'b.pdf', pages }]), 'b.pdf 识别了 1 个扫描页，另有 3 页没能识别，改按空白行切割，请看一下预览（第 2 页：版面识别超时；第 3–4 页：超限）。');
+  assert.match(renderPractice(), new RegExp(`每份最多识别 ${SCAN_PAGES} 页，同一网络每小时最多 ${SCAN_HOURLY} 页`));
 });
