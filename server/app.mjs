@@ -3,6 +3,7 @@
 import * as core from '../site/assets/practice/core.js';
 import { SCAN_HOURLY } from '../site/assets/practice/scan.js';
 import { createBank, labelPrompt, readLabels } from './bank.mjs';
+import { PANEL_ROLES, runPanel } from './difficulty.mjs';
 import { createLayout } from './layout.mjs';
 
 export const MAX_BODY = 6 * 1024 * 1024;
@@ -60,9 +61,11 @@ async function sameSecret(a, b) {
 }
 
 export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
-  dailyTokens = 1_500_000, hourlyPerIp = 600, hourlyQuestions = 50, hourlyLayouts = SCAN_HOURLY, maxJobs = 120, maxJobsPerIp = 18, idleMs = 180000, holdMs = 20000, highThinking = true, spent: saved, onSpend = () => {}, fetch, wait, layoutPoll }) {
+  dailyTokens = 1_500_000, hourlyPerIp = 600, hourlyQuestions = 50, hourlyLayouts = SCAN_HOURLY, maxJobs = 120, maxJobsPerIp = 18, idleMs = 180000, holdMs = 20000, highThinking = true, spent: saved, onSpend = () => {}, fetch, wait, layoutPoll,
+  schedule = () => {}, blindDelay = 30000, blindBatch = 2, blindBackoff = 1800000 }) {
   const key = String(apiKey || '').trim(); // 后台粘贴密钥容易带上空格或换行
-  const call = core.createClient({ baseUrl, apiKey: key, roles: ROLES, fetch, wait });
+  // 盲测和同学出题用同一个客户端：同一模型的在途请求要一起算，额度预留不足时才知道该等
+  const call = core.createClient({ baseUrl, apiKey: key, roles: { ...ROLES, ...PANEL_ROLES }, fetch, wait });
   const highCall = core.createClient({ baseUrl, apiKey: key, roles: { ...ROLES, gen: { ...ROLES.gen, ...(highThinking ? { thinking: true, effort: 'low', max_tokens: 6000 } : { max_tokens: 4000 }) } }, fetch, wait });
   const layoutKey = String(layoutToken || '').trim();
   const readPage = layoutKey && createLayout({ token: layoutKey, fetch, poll: layoutPoll });
@@ -193,9 +196,40 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
 
   function store(level, question, labels, refs) {
     if (!bank) return;
-    try { bank.add({ level, question, labels: readLabels(labels), refs }); }
-    catch (error) { console.error('题目入库失败', error); } // 不影响同学做题
+    try {
+      bank.add({ level, question, labels: readLabels(labels), refs });
+      schedule(blindDelay);
+    } catch (error) { console.error('题目入库失败', error); } // 不影响同学做题
   }
+
+  let blinding = false;
+  /**
+   * 给存档里待测的题做难度盲测，一次 blindBatch 道。由运行环境按 schedule 定时调用；
+   * 返回多少毫秒后该再调一次，没有待测的题返回 null。用量计入每日额度。
+   */
+  async function runBlind() {
+    if (!bank) return null;
+    if (blinding) return blindDelay;
+    if (budgetLeft() <= 0) return 3600000;
+    blinding = true;
+    try {
+      const rows = bank.claimBlind(blindBatch);
+      const ask = (role, prompt) => call(role, prompt, { meter: meter({ tokens: 0 }) });
+      let done = 0, broke = false;
+      await Promise.all(rows.map(async row => {
+        try {
+          const result = await runPanel(row.question, ask);
+          if (result) { bank.saveBlind(row.id, result); done++; }
+        } catch (error) {
+          console.error('难度盲测失败', error.message);
+          if (error instanceof core.Fatal) { broke = true; bank.releaseBlind(row.id); }
+        }
+      }));
+      if (!bank.blindPending()) return null;
+      return broke ? 3600000 : done ? 1000 : blindBackoff;
+    } finally { blinding = false; }
+  }
+  if (bank?.blindPending()) schedule(blindDelay); // 重启或刚部署：接着测旧存档
 
   function limitIp(ip, hits, max, message = '请求太频繁，请一小时后再试。') {
     const now = Date.now();
@@ -316,7 +350,7 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
     }
   }
 
-  return { handle, close };
+  return { handle, close, runBlind };
 }
 
 export const tooLarge = () => new Bad('请求过大', 413);

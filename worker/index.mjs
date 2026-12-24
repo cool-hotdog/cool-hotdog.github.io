@@ -15,8 +15,20 @@ export class PracticeRoom extends DurableObject {
         dailyTokens: Number(env.DAILY_TOKENS) || undefined,
         spent: await ctx.storage.get('spent'),
         onSpend: value => ctx.storage.put('spent', value),
+        schedule: ms => this.schedule(ms),
       });
     });
+  }
+
+  // 难度盲测用定时器（alarm）在后台跑：没有请求进来时对象也会被唤醒。已有更晚的定时就提前，更早的不动
+  async schedule(ms) {
+    const at = Date.now() + ms, current = await this.ctx.storage.getAlarm();
+    if (current === null || current > at) await this.ctx.storage.setAlarm(at);
+  }
+
+  async alarm() {
+    const next = await this.app.runBlind();
+    if (next !== null) await this.schedule(next);
   }
 
   async fetch(request) {

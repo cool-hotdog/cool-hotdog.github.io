@@ -11,7 +11,19 @@ export function createServer({ stateFile, bankFile = ':memory:', ...options }) {
   if (stateFile) try { spent = JSON.parse(fs.readFileSync(stateFile, 'utf8')); } catch { /* 首次启动 */ }
   const onSpend = stateFile ? value => fs.writeFile(stateFile, JSON.stringify(value), () => {}) : undefined;
   const db = new DatabaseSync(bankFile);
-  const app = createApp({ spent, onSpend, sql: (query, ...values) => db.prepare(query).all(...values), ...options });
+  let timer, due = Infinity, closed = false;
+  const schedule = ms => {
+    const at = Date.now() + ms;
+    if (closed || at >= due) return;
+    clearTimeout(timer);
+    due = at;
+    timer = setTimeout(() => {
+      due = Infinity;
+      app.runBlind().then(next => { if (next !== null) schedule(next); }, error => console.error(error));
+    }, ms);
+    timer.unref();
+  };
+  const app = createApp({ spent, onSpend, schedule, sql: (query, ...values) => db.prepare(query).all(...values), ...options });
 
   const server = http.createServer(async (req, res) => {
     const readBody = async () => {
@@ -32,7 +44,7 @@ export function createServer({ stateFile, bankFile = ':memory:', ...options }) {
     res.writeHead(out.status, out.headers);
     res.end(out.body ?? undefined);
   });
-  server.on('close', () => { app.close(); db.close(); });
+  server.on('close', () => { closed = true; clearTimeout(timer); app.close(); db.close(); });
   return server;
 }
 
