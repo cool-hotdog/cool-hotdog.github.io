@@ -19,6 +19,10 @@ const answer = (selected, judged = selected) => ({ judgements: 'ABCDE'.split('')
 async function start(state, extra = {}) {
   const calls = [];
   const fetchModel = async (url, init) => {
+    if (url.endsWith('/balance')) {
+      const data = ['doubao-seed-2.1-pro', 'deepseek-v4-flash', LITE].map(model => ({ model, available_tokens: state.balance?.[model] ?? 5_000_000 }));
+      return { status: 200, text: async () => JSON.stringify({ data }) };
+    }
     const { model, thinking, max_tokens, messages } = JSON.parse(init.body);
     const content = messages[0].content;
     const last = typeof content === 'string' ? content : content.at(-1).text;
@@ -27,6 +31,7 @@ async function start(state, extra = {}) {
     if (last.startsWith('你是一名正在参加考试的学生')) {
       calls.push({ model, thinking: thinking.type === 'enabled', max_tokens, prompt: last });
       if (state.broke) return { status: 402, text: async () => '{}' };
+      if (state.hang) return new Promise((resolve, reject) => init.signal.addEventListener('abort', () => { state.aborted++; reject(new Error('aborted')); }, { once: true }));
       out = state.panel(model, thinking.type === 'enabled', right);
     } else if (last.includes('出题要求：')) { await state.hold; out = { questions: [{ topic: '考点甲', summary: 's', stem: '题干', pages: [3], options }] }; }
     else if (model.startsWith('deepseek')) out = { selected: right, ambiguity: '' };
@@ -125,6 +130,48 @@ test('testing waits until nobody is generating questions, then a quiet spell', a
     assert.equal(calls.length, 0); // 刚出完，还在安静期内
     await until(x => x.blindState === 'done');
     assert.equal(calls.length, 8);
+  } finally { server.close(); }
+});
+
+test('a new generation job cuts the running test off at once, without using up tries', async () => {
+  const state = { labels, panel: mixed, hang: true, aborted: 0 };
+  const { server, job, make, bank, until, calls } = await start(state, { quietMs: 30 });
+  const reach = async n => {
+    for (let i = 0; i < 400 && calls.length < n; i++) await new Promise(r => setTimeout(r, 5));
+    assert.equal(calls.length, n);
+  };
+  try {
+    await make();
+    for (let round = 1; round <= BLIND_TRIES + 1; round++) { // 打断次数超过可试次数，题仍然待测
+      await reach(round * 8);
+      await job({ type: 'gen', n: 1 });
+      assert.equal(state.aborted, round * 8);
+      assert.equal((await bank()).questions[0].blindState, 'pending');
+    }
+    await reach((BLIND_TRIES + 2) * 8);
+    state.hang = false;
+    await job({ type: 'gen', n: 1 });
+    await until(x => x.blindState === 'done');
+  } finally { server.close(); }
+});
+
+test('testing leaves the quota to question generation when it runs low', async () => {
+  const idle = async (state, extra) => {
+    const { server, make, bank, calls } = await start(state, extra);
+    try {
+      await make();
+      await new Promise(r => setTimeout(r, 50));
+      assert.deepEqual([calls.length, (await bank()).questions[0].blindState], [0, 'pending']);
+    } finally { server.close(); }
+  };
+  await idle({ labels, panel: mixed, balance: { 'doubao-seed-2.1-pro': 2_999_999 } });
+  await idle({ labels, panel: mixed, balance: { 'deepseek-v4-flash': 0 } });
+  await idle({ labels, panel: mixed }, { dailyTokens: 50 }); // 出题用了 30，剩下不到一半
+  // lite 只有盲测用，余额低不拦
+  const { server, make, until } = await start({ labels, panel: mixed, balance: { [LITE]: 100_000 } });
+  try {
+    await make();
+    await until(x => x.blindState === 'done');
   } finally { server.close(); }
 });
 

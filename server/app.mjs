@@ -62,7 +62,7 @@ async function sameSecret(a, b) {
 
 export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'https://finlab.pku.edu.cn/computemart/v1', origins = ['https://cool-hotdog.github.io'],
   dailyTokens = 1_500_000, hourlyPerIp = 600, hourlyQuestions = 50, hourlyLayouts = SCAN_HOURLY, maxJobs = 120, maxJobsPerIp = 18, idleMs = 180000, holdMs = 20000, highThinking = true, spent: saved, onSpend = () => {}, fetch, wait, layoutPoll,
-  schedule = () => {}, blindDelay = 30000, blindBatch = 2, blindBackoff = 1800000, quietMs = 60000 }) {
+  schedule = () => {}, blindDelay = 30000, blindBatch = 2, blindBackoff = 1800000, quietMs = 60000, blindReserve = 3_000_000 }) {
   const key = String(apiKey || '').trim(); // 后台粘贴密钥容易带上空格或换行
   // 盲测和同学出题用同一个客户端：同一模型的在途请求要一起算，额度预留不足时才知道该等
   const call = core.createClient({ baseUrl, apiKey: key, roles: { ...ROLES, ...PANEL_ROLES }, fetch, wait });
@@ -208,33 +208,48 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
   const touch = () => { lastJobAt = Date.now(); };
   const busyFor = () => ([...jobs.values()].some(j => j.status === 'pending') ? quietMs : Math.max(0, lastJobAt + quietMs - Date.now()));
 
-  let blinding = false;
+  // 出题优先：盲测一让路就中断在途作答；每日额度过半、或出题要用的模型钱包余额低于 blindReserve 时不测
+  async function walletSpare() {
+    try {
+      const res = await (fetch || globalThis.fetch)(baseUrl + '/balance', { headers: { authorization: 'Bearer ' + key }, signal: AbortSignal.timeout(20000) });
+      const { data } = JSON.parse(await res.text());
+      return [ROLES.gen.model, ROLES.blind.model].every(model => data.some(x => x.model === model && x.available_tokens >= blindReserve));
+    } catch { return false; } // 查不到余额就不测
+  }
+
+  let blinding = false, blindStop = null;
   /**
    * 给存档里待测的题做难度盲测，一次 blindBatch 道。由运行环境按 schedule 定时调用；
    * 返回多少毫秒后该再调一次，没有待测的题返回 null。用量计入每日额度。
+   * 测到一半有人出题会立即中断，这次不计尝试次数。
    */
   async function runBlind() {
     if (!bank) return null;
     if (blinding) return blindDelay;
-    if (budgetLeft() <= 0) return 3600000;
+    if (budgetLeft() <= dailyTokens / 2) return 3600000;
     if (!bank.blindPending()) return null;
     const wait = busyFor();
     if (wait) return wait;
     blinding = true;
+    const stop = blindStop = new AbortController();
     try {
+      if (!await walletSpare()) return 3600000;
+      if (stop.signal.aborted) return quietMs; // 查余额时有人开始出题了
       const rows = bank.claimBlind(blindBatch);
-      const ask = (role, prompt) => call(role, prompt, { meter: meter({ tokens: 0 }) });
+      const ask = (role, prompt) => call(role, prompt, { signal: stop.signal, meter: meter({ tokens: 0 }) });
       let done = 0, broke = false;
       await Promise.all(rows.map(async row => {
         try {
           const result = await runPanel(row.question, ask);
           if (result) { bank.saveBlind(row.id, result); done++; }
         } catch (error) {
+          if (error instanceof core.Stopped) return bank.releaseBlind(row.id); // 给出题让路
           console.error('难度盲测失败', error.message);
           if (error instanceof core.Fatal) { broke = true; bank.releaseBlind(row.id); }
         }
       }));
       if (!bank.blindPending()) return null;
+      if (stop.signal.aborted) return quietMs;
       return broke ? 3600000 : done ? 1000 : blindBackoff;
     } finally { blinding = false; }
   }
@@ -265,6 +280,7 @@ export function createApp({ apiKey, layoutToken, sql, bankToken, baseUrl = 'http
     const id = crypto.randomUUID();
     jobs.set(id, job);
     touch();
+    blindStop?.abort();
     watch();
     job.finished = run().then(result => {
       if (body.type === 'verify' && !result.bad.length) {
