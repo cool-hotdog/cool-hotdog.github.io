@@ -187,12 +187,16 @@ async function prepare() {
   warmUp(turn);
 }
 
-/** PPTX 画一页要零点几秒：趁选题量的工夫先逐页画好。换了文件就停。 */
+let urgent = false; // 出题正在要页面图片
+/** PPTX 画一页要零点几秒：趁选题量、列考点的工夫先画好，按出题的取页顺序均匀铺开。出题要图时让路，换了文件就停。 */
 async function warmUp(turn) {
-  for (const entry of pages) {
+  const units = pages;
+  for (const no of core.focusOrder(units)) {
+    const entry = units[no - 1];
+    if (!entry.doc?.canvas || entry.image) continue;
+    do await new Promise(r => setTimeout(r, urgent ? 500 : 30)); while (urgent && turn === preparing);
     if (turn !== preparing) return;
-    if (entry.doc?.canvas) await pageImage(entry).catch(() => {});
-    await new Promise(r => setTimeout(r, 30));
+    await pageImage(entry).catch(() => {});
   }
 }
 
@@ -429,6 +433,7 @@ async function generate() {
       type: 'outline', kind: pages[chunk[0] - 1].kind, pages: chunk.map(no => ({ no, text: pages[no - 1].text.slice(0, core.MAX_TEXT) })),
     }, signal, meter).then(r => r.points, error => { if (error instanceof core.Fatal) fail(error); else console.warn('列考点失败', error); return []; })));
     outlining = false;
+    urgent = true;
     ({ exhausted } = await core.produce({
       targets: core.targetsOf(pages, listed.flat(), level), want, level, signal,
       async gen({ focus, pages: numbers, point, aspect, angle }) {
@@ -469,6 +474,7 @@ async function generate() {
   } finally {
     clearInterval(ticker);
     running = null;
+    urgent = false;
     $('stop').disabled = true;
     $('start').disabled = !pages.length;
     $('file-list').querySelectorAll('select').forEach(s => { s.disabled = false; });

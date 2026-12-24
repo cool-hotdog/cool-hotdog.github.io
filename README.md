@@ -136,7 +136,7 @@ GitHub Pages 使用 `.github/workflows/deploy.yml`：拉取请求运行测试、
 除 PDF 外还收 `.docx`、`.pptx`、`.md`、`.txt`，都在浏览器里读，原文件不上传：
 
 - Word、md、txt 由 `site/assets/practice/office.js` 读成文字行（公式转 LaTeX，表格转 Markdown，自动编号补回来），用和 PDF 相同的规则切片段。片段以文字发给后端，Word 里的插图拼成一张图附上，和文字里的 `[图N]` 对应；WMF、EMF 和 Word 图表浏览器画不了，页面会提示有几处。
-- PPTX 由 `site/assets/practice/pptx.js` 逐页画成图片，之后和 PDF 课件一样。渲染库是 `site/assets/vendor/pptx-renderer/`（@aiden0z/pptx-renderer 1.4.0，Apache-2.0）。升级时要重做两处改动：取 npm 包里的 `dist/aiden0z-pptx-renderer.browser.es.js`，把图表初始化的 `i.setOption(e)` 改成 `i.setOption({ ...e, animation: false })`（否则截图时柱子还没长出来），再用 esbuild 压缩。
+- PPTX 由 `site/assets/practice/pptx.js` 逐页画成图片，之后和 PDF 课件一样。渲染库是 `site/assets/vendor/pptx-renderer/`（@aiden0z/pptx-renderer 1.4.0，Apache-2.0）。升级时要重做这些改动：取 npm 包里的 `dist/aiden0z-pptx-renderer.browser.es.js`，把图表初始化的 `i.setOption(e)` 改成 `i.setOption({ ...e, animation: false })`（否则截图时柱子还没长出来）；给 `renderSlideToContainer` 传 `mediaUrlCache: this.mediaUrlCache`（各页共用图片地址）；给调亮度、对比度的函数（读 `bright`、`contrast` 的那个）按图片地址和参数加缓存（否则模板背景每页重算一遍，一页慢 0.2 秒左右）；图片要调色时，把等它 `load` 的 Promise 放进 `asyncTasks`（否则电脑忙时会截到没调过色的背景）；再用 esbuild 压缩。
 - 老格式 `.doc`、`.ppt` 不支持，页面提示先另存。
 
 本地试用：设好 `PRACTICE_API_KEY` 和 `PADDLEOCR_ACCESS_TOKEN` 后运行 `npm run practice:dev`，打开 http://localhost:4321/practice/ 。
