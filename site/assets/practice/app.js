@@ -2,6 +2,7 @@
 import * as core from './core.js';
 import { KINDS, cut, guessKind, inkSegments, textSegments } from './cut.js';
 import { cropImage, grayPage, pageCanvas } from './render.js';
+import { blocks } from './table.js';
 
 const PDFJS = '/assets/vendor/pdfjs/';
 const MAX_FILE = 200 * 1024 * 1024;
@@ -20,6 +21,38 @@ const math = node => window.renderMathInElement?.(node, {
   delimiters: [{ left: '\\(', right: '\\)', display: false }, { left: '\\[', right: '\\]', display: true }],
   throwOnError: false,
 });
+
+/** 题干、选项、解析：保留换行，Markdown 表格画成表格。prefix 是接在最前面的序号或对错标记。 */
+function rich(cls, source, prefix = '') {
+  const box = el('div', cls), list = blocks(source);
+  if (prefix) {
+    if (list[0]?.type === 'text') list[0].text = prefix + list[0].text;
+    else list.unshift({ type: 'text', text: prefix });
+  }
+  for (const block of list) {
+    if (block.type === 'text') {
+      box.append(el('div', 'md-text', block.text));
+      continue;
+    }
+    const wrap = el('div', 'md-table'), table = el('table');
+    const row = (values, tag) => {
+      const tr = el('tr');
+      values.forEach((value, i) => {
+        const cell = el(tag, '', value);
+        cell.style.textAlign = block.align[i];
+        tr.append(cell);
+      });
+      return tr;
+    };
+    const head = el('thead'), body = el('tbody');
+    head.append(row(block.head, 'th'));
+    block.rows.forEach(values => body.append(row(values, 'td')));
+    table.append(head, body);
+    wrap.append(table);
+    box.append(wrap);
+  }
+  return box;
+}
 
 let config;
 let sources = []; // 上传的文件 [{ doc, file, kind, pages: [{ page, width, height, segments, scan }], units }]
@@ -336,9 +369,11 @@ async function generate() {
           if (same) { console.info('重复：', question.id); return false; }
         }
         passed++;
+        const stem = question.stem.replace(core.SUFFIX, '').trim();
+        const gap = blocks(stem).at(-1)?.type === 'table' ? '\n\n' : ''; // 提示语不能接在表格最后一行上
         const item = {
           id: question.id, topic: question.topic, summary: question.summary,
-          stem: question.stem.replace(core.SUFFIX, '').trim() + core.SUFFIX,
+          stem: stem + gap + core.SUFFIX,
           options: question.options, refs: question.pages.map(n => ({ file: pages[n - 1].file, label: pages[n - 1].label, entry: pages[n - 1] })),
         };
         items.push(item);
@@ -406,14 +441,13 @@ function download() {
 function show(item) {
   const number = items.indexOf(item) + 1;
   const box = el('article', 'question');
-  box.append(el('div', 'meta', `${number}. ${item.topic}`), el('p', 'stem', item.stem));
+  box.append(el('div', 'meta', `${number}. ${item.topic}`), rich('stem', item.stem));
   const rows = item.options.map(o => {
     const label = el('label', 'option'), input = el('input');
     input.type = 'checkbox';
-    const text = el('span');
-    text.append(`${o.id}. `, o.content);
+    const text = rich('option-text', o.content, `${o.id}. `);
     label.append(input, text);
-    const why = el('div', 'explanation', (o.isCorrect ? '✔ 正确。' : '✘ 错误。') + o.explanation);
+    const why = rich('explanation', o.explanation, o.isCorrect ? '✔ 正确。' : '✘ 错误。');
     why.hidden = true;
     box.append(label, why);
     return { o, input, label, why };
@@ -422,7 +456,7 @@ function show(item) {
   submit.type = 'button';
   const after = el('div', 'after');
   after.hidden = true;
-  after.append(el('p', '', '考查要点：' + item.summary));
+  after.append(rich('summary', item.summary, '考查要点：'));
   for (const ref of item.refs) {
     const title = `${ref.entry.kind === 'slides' ? '课件' : '资料'}依据：${ref.file} ${ref.label}`;
     const { entry } = ref;

@@ -34,3 +34,10 @@
 .practice .file-row details{flex:1 0 100%}
 .practice .file-row summary{cursor:pointer}
 .practice .file-row canvas{display:block;max-width:100%;height:auto;border:1px solid var(--line);margin-top:10px}
+.practice .stem,.practice .summary{margin:1em 0}
+.practice .option-text{flex:1;min-width:0}
+.practice .md-text{white-space:pre-line}
+.practice .md-table{overflow-x:auto;overflow-wrap:normal;margin:8px 0}
+.practice .md-table table{border-collapse:collapse}
+.practice .md-table th,.practice .md-table td{border:1px solid var(--line);padding:5px 12px;text-align:left;vertical-align:top}
+.practice .md-table th{background:var(--panel);font-weight:600}
