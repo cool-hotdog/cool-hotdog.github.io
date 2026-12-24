@@ -1,6 +1,7 @@
 // 连续文档（笔记、试卷）的切割逻辑，不依赖 DOM。
 // 三种来源先统一成“小段” { x0, y0, x1, y1, text, title }（坐标是占页宽、页高的比例），再排成行、切成片段：
 //   文字层（textSegments）、飞桨版面识别（后端返回）、空白行（inkSegments，识别不可用时的退路）。
+// Word、md、txt 没有页面，office.js 直接给出行（page 为 0），从 cutRows 进来，切法和分段标准相同。
 
 export const KINDS = { slides: 'PPT 课件', notes: '笔记 / 讲义', exam: '试卷' };
 
@@ -183,8 +184,10 @@ function piecesOf(rows) {
 
 const pageRange = rows => {
   const a = rows[0].page, b = rows.at(-1).page;
+  if (!a) return '';
   return a === b ? `第 ${a} 页` : `第 ${Math.min(a, b)}–${Math.max(a, b)} 页`;
 };
+const inBrackets = text => text && `（${text}）`;
 
 /** 把一串行切成高度合适的几份，只在 can(row) 为真处下刀；实在太长才在普通行间切。 */
 function split(rows, can, prefer = () => false) {
@@ -208,12 +211,18 @@ function split(rows, can, prefer = () => false) {
 }
 
 const textOf = rows => rows.map(r => r.text).filter(Boolean).join('\n');
+/** 片段的内容：有页面的记裁剪位置，没有的记插图。 */
+const content = rows => ({ text: textOf(rows), ...(rows[0].page ? { pieces: piecesOf(rows) } : { figures: rows.flatMap(r => r.figures || []) }) });
 
 function cutNotes(rows) {
   const out = [];
   for (const page of new Set(rows.map(r => r.page))) {
     const parts = split(rows.filter(r => r.page === page), r => r.para, r => r.title);
-    parts.forEach((part, i) => out.push({ label: `第 ${page} 页` + (parts.length > 1 ? ` 第 ${i + 1} 段` : ''), pieces: piecesOf(part), text: textOf(part) }));
+    let heading = ''; // 没有页码，用最近的标题帮人找位置
+    parts.forEach((part, i) => {
+      if (!page) heading = part.find(r => r.title)?.text.trim().replace(/^(.{24}).+$/s, '$1…') || heading;
+      out.push({ label: page ? `第 ${page} 页` + (parts.length > 1 ? ` 第 ${i + 1} 段` : '') : `第 ${i + 1} 段${inBrackets(heading)}`, ...content(part) });
+    });
   }
   return out;
 }
@@ -269,16 +278,23 @@ function cutExam(rows) {
     const name = q.from ? `${q.section ? q.section + ' ' : ''}第 ${q.from === q.to ? q.from : `${q.from}–${q.to}`} 题` : q.section || '卷首';
     const parts = split(q.rows, r => r.para || SUB.test(r.text));
     return parts.map((part, i) => ({
-      label: `${name}${parts.length > 1 ? ` 第 ${i + 1} 部分` : ''}（${pageRange(part)}）`, group, pieces: piecesOf(part), text: textOf(part),
+      label: `${name}${parts.length > 1 ? ` 第 ${i + 1} 部分` : ''}${inBrackets(pageRange(part))}`, group, ...content(part),
     }));
   });
 }
 
 /** 一个文件的各页 → 片段列表 [{ label, pieces, group? }]。pages: [{ page, width, height, segments }] */
 export function cut(kind, pages) {
-  const rows = dropRunning(pages).flatMap(rowsOf);
+  return cutRows(kind, dropRunning(pages).flatMap(rowsOf));
+}
+
+/** 已经排好的行 → 片段。 */
+export function cutRows(kind, rows) {
   return (kind === 'exam' && cutExam(rows)) || cutNotes(rows);
 }
+
+/** 文字资料的类型：只可能是笔记或试卷。 */
+export const guessRows = (name, rows) => guessKind(name, Array.from({ length: Math.ceil(rows.length / 20) }, (_, i) => ({ width: 1, height: 1.4, segments: rows.slice(i * 20, i * 20 + 20) })));
 
 /** 猜资料类型。pages 的 segments 为空表示没有文字层。 */
 export function guessKind(name, pages) {

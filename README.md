@@ -10,7 +10,7 @@
 | `/projects/`、`/en/projects/` | 暂不展示项目；旧地址跳转到对应语言的首页 |
 | `/about/`、`/en/about/` | 自我介绍与学习方向 |
 | `/notes/` | 单一 Quartz 知识库，笔记保留原语言 |
-| `/practice/` | 课件练习：上传 PDF 生成选择题并批改，由后端出题 |
+| `/practice/` | 课件练习：上传课件、笔记、试卷生成选择题并批改，由后端出题 |
 
 展示页由 `site/render.mjs` 生成，文案集中在 `site/content.mjs`。笔记使用锁定版本的 Quartz 5；来源、提交和许可证见 `quartz-engine/UPSTREAM.md`。`dist/` 是构建输出，不提交。
 
@@ -133,6 +133,14 @@ GitHub Pages 使用 `.github/workflows/deploy.yml`：拉取请求运行测试、
 
 资料分三类，自动判断、可手动改：PPT 一页一个出题单位；笔记按段落切，试卷按题号切（`site/assets/practice/cut.js`，跨栏、跨页的题会拼在一起）。有文字层的 PDF 在浏览器里切；扫描页经后端发给 PaddleOCR 官方接口（PaddleOCR-VL-1.8，`server/layout.mjs`）识别版面，令牌是密钥 `PADDLEOCR_ACCESS_TOKEN`；没配置、识别失败或超过上限时按空白行切，页面会写明是哪几页、什么原因。上限在 `site/assets/practice/scan.js`：每份 200 页，每个 IP 每小时 600 页；飞桨自己的上限是每天 20000 页。`/health` 的 `layoutSet` 表示令牌是否读到。
 
+除 PDF 外还收 `.docx`、`.pptx`、`.md`、`.txt`，都在浏览器里读，原文件不上传：
+
+- Word、md、txt 由 `site/assets/practice/office.js` 读成文字行（公式转 LaTeX，表格转 Markdown，自动编号补回来），用和 PDF 相同的规则切片段。片段以文字发给后端，Word 里的插图拼成一张图附上，和文字里的 `[图N]` 对应；WMF、EMF 和 Word 图表浏览器画不了，页面会提示有几处。
+- PPTX 由 `site/assets/practice/pptx.js` 逐页画成图片，之后和 PDF 课件一样。渲染库是 `site/assets/vendor/pptx-renderer/`（@aiden0z/pptx-renderer 1.4.0，Apache-2.0）。升级时要重做两处改动：取 npm 包里的 `dist/aiden0z-pptx-renderer.browser.es.js`，把图表初始化的 `i.setOption(e)` 改成 `i.setOption({ ...e, animation: false })`（否则截图时柱子还没长出来），再用 esbuild 压缩。
+- 老格式 `.doc`、`.ppt` 不支持，页面提示先另存。
+
 本地试用：设好 `PRACTICE_API_KEY` 和 `PADDLEOCR_ACCESS_TOKEN` 后运行 `npm run practice:dev`，打开 http://localhost:4321/practice/ 。
+
+开发环境：在 `dev` 分支改，推送后 Cloudflare 按 `wrangler.preview.jsonc` 部署一套独立的练习页，地址是 `https://dev-cool-hotdog-github-io.<子域>.workers.dev/practice/`，题库、用量和生产分开，每日上限 500 万 token，不做难度盲测。试好再合并到 `main`，生产才会更新。后台要做的一次性设置：Settings → Builds 里切换到 Worker Previews，Preview command 填 `npx wrangler preview --config wrangler.preview.jsonc`；Settings 里给 Previews Base 配 `PRACTICE_API_KEY`、`PADDLEOCR_ACCESS_TOKEN`、`BANK_TOKEN`；Domains 里打开 Worker URL 的 Preview。
 
 切换线上页面：把 `site/assets/practice/config.json` 的 `apiBase` 改成 Worker 地址。`workers.dev` 在国内通常打不开，需要绑自己的域名。

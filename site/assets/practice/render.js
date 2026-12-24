@@ -1,8 +1,9 @@
-// PDF 页渲染与裁剪（浏览器端）。
+// 页面渲染与裁剪、插图拼接（浏览器端）。
 const MAX_IMAGE = 600 * 1024; // 后端单张图片上限约 0.6 MB
 const MAX_HEIGHT = 1.8; // 片段图片最高为宽的多少倍，再长就缩小
 
 export async function pageCanvas(doc, number, longSide) {
+  if (doc.canvas) return doc.canvas(number, longSide); // PPTX，见 pptx.js
   const page = await doc.getPage(number);
   const base = page.getViewport({ scale: 1 });
   const viewport = page.getViewport({ scale: longSide / Math.max(base.width, base.height) });
@@ -95,11 +96,48 @@ export async function cropImage(doc, pieces, width) {
     }
     canvas.width = canvas.height = 0;
   }
+  return fitJpeg(out);
+}
+
+function fitJpeg(canvas) {
   let url;
   for (const quality of [0.7, 0.55, 0.4, 0.25]) {
-    url = out.toDataURL('image/jpeg', quality);
+    url = canvas.toDataURL('image/jpeg', quality);
     if (url.length <= MAX_IMAGE) break;
   }
-  out.width = out.height = 0;
+  canvas.width = canvas.height = 0;
   return url;
+}
+
+/** 一个文字片段里的插图拼成一张 JPEG，每张上面标“图N”，和文字里的 [图N] 对应。读不出来的跳过，一张都没有时返回 null。 */
+export async function figureSheet(figures, media, width) {
+  const loaded = [];
+  for (const f of figures) {
+    const url = URL.createObjectURL(await media(f)), image = new Image();
+    image.src = url;
+    try { await image.decode(); } catch { URL.revokeObjectURL(url); continue; }
+    const w = image.naturalWidth || 600, h = image.naturalHeight || 400;
+    const drawn = Math.min(width, Math.max(40, f.width ? f.width * width : w)); // 按文档里的显示大小，行内小公式不放大
+    loaded.push({ no: f.no, image, url, w: drawn, h: drawn * h / w });
+  }
+  if (!loaded.length) return null;
+  const tag = 26, gap = 14;
+  const height = loaded.reduce((s, x) => s + x.h + tag + gap, 0), shrink = Math.min(1, width * MAX_HEIGHT / height);
+  const out = document.createElement('canvas');
+  out.width = Math.round(width * shrink);
+  out.height = Math.max(40, Math.round(height * shrink));
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, out.width, out.height);
+  ctx.scale(shrink, shrink);
+  let y = 0;
+  for (const { no, image, url, w, h } of loaded) {
+    ctx.fillStyle = '#c33';
+    ctx.font = `600 ${Math.min(tag, 18 / shrink)}px sans-serif`;
+    ctx.fillText(`图${no}`, 4, y + tag - 6);
+    ctx.drawImage(image, 0, y + tag, w, h);
+    URL.revokeObjectURL(url);
+    y += h + tag + gap;
+  }
+  return fitJpeg(out);
 }

@@ -1,8 +1,10 @@
-// 课件练习页面：读 PDF、调度出题、作答批改。课件只在浏览器里读取，出题用到的页面图片发给模型网关。
+// 课件练习页面：读资料、调度出题、作答批改。文件只在浏览器里读取，出题用到的页面图片和文字发给模型网关。
 import * as core from './core.js';
 import { SCAN_PAGES, scanError, scanReport } from './scan.js';
-import { KINDS, cut, guessKind, inkSegments, textSegments } from './cut.js';
-import { cropImage, grayPage, pageCanvas } from './render.js';
+import { KINDS, cut, cutRows, guessKind, guessRows, inkSegments, textSegments } from './cut.js';
+import { decodeText, readDocx, readMarkdown, readTxt } from './office.js';
+import { openPptx } from './pptx.js';
+import { cropImage, figureSheet, grayPage, pageCanvas } from './render.js';
 import { blocks } from './table.js';
 
 const PDFJS = '/assets/vendor/pdfjs/';
@@ -55,8 +57,11 @@ function rich(cls, source, prefix = '') {
 }
 
 let config;
-let sources = []; // 上传的文件 [{ doc, file, kind, pages: [{ page, width, height, segments, scan }], units }]
-let pages = []; // 出题单位：PPT 是页，笔记、试卷是切出来的片段 [{ doc, file, kind, page | pieces, label, group, image }]
+// 上传的文件 [{ doc, file, type, kind, pages: [{ page, width, height, segments, scan }], units }]；Word、md、txt 没有 doc，pages 为空，内容在 rows
+let sources = [];
+// 出题单位：PPT 是页，笔记、试卷是切出来的片段 [{ doc, file, kind, page | pieces | figures, label, group, text, image }]
+let pages = [];
+let retired = []; // 换掉的 PPTX：旧题还可能要看它的页面，下次出题时才释放
 let running = null; // AbortController
 let loading = 0;
 const answered = new Map();
@@ -80,38 +85,28 @@ async function addFiles(list) {
   const token = ++loading;
   pages.forEach(p => { p.image = null; });
   pages = [];
+  retired.push(...sources.map(s => s.doc).filter(d => d?.destroy && d.canvas));
   sources = [];
+  if (!items.length) release();
   preparing++; // 上一批还在切的作废
   layoutAbort?.abort();
   $('file-list').replaceChildren();
   $('start').disabled = true;
-  const wrong = files.find(f => !/\.pdf$/i.test(f.name));
-  if (wrong) return say('file-status', `只支持 PDF：${wrong.name}（PPT/Word 请先另存为 PDF）`, true);
+  const wrong = files.find(f => !READERS[typeOf(f.name)]);
+  if (wrong) return say('file-status', `${wrong.name} 的格式不支持。${/\.(?:doc|ppt|wps|dps|pages|key|rtf|odt|odp)$/i.test(wrong.name) ? '请先另存为 PDF、.docx 或 .pptx。' : '可以传 PDF、.docx、.pptx、.md、.txt。'}`, true);
   const big = files.find(f => f.size > MAX_FILE);
   if (big) return say('file-status', `${big.name} 超过单个文件 200 MB 上限。`, true);
   if (files.reduce((s, f) => s + f.size, 0) > MAX_TOTAL) return say('file-status', '这批课件合计超过 300 MB 上限。', true);
   say('file-status', '正在读取课件…');
   try {
-    const lib = await loadPdfjs();
     const next = [];
     for (const file of files.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }))) {
-      const doc = await lib.getDocument({
-        data: new Uint8Array(await file.arrayBuffer()),
-        cMapUrl: PDFJS + 'cmaps/', cMapPacked: true,
-        standardFontDataUrl: PDFJS + 'standard_fonts/',
-        isEvalSupported: false,
-      }).promise;
-      if (token !== loading) return;
-      const source = { doc, file: file.name, pages: [], units: [] };
-      for (let i = 1; i <= doc.numPages; i++) {
-        const page = await doc.getPage(i), viewport = page.getViewport({ scale: 1 });
-        const segments = textSegments((await page.getTextContent()).items, viewport);
-        if (token !== loading) return;
-        const chars = segments.reduce((s, x) => s + x.text.replace(/\s/g, '').length, 0);
-        source.pages.push({ page: i, width: viewport.width, height: viewport.height, segments: chars < 20 ? [] : segments, scan: chars < 20 });
-      }
-      source.kind = guessKind(file.name, source.pages);
-      next.push(source);
+      const type = typeOf(file.name);
+      let source;
+      try { source = await READERS[type](file, () => token === loading); }
+      catch (error) { throw new Error(`${file.name}：${error.name === 'PasswordException' ? 'PDF 有密码，请先去掉密码' : error.message}`); }
+      if (token !== loading) { source?.doc?.destroy?.(); next.forEach(s => s.doc?.destroy?.()); return; }
+      next.push({ file: file.name, type, units: [], ...source });
     }
     sources = next;
     const size = files.reduce((s, f) => s + f.size, 0) / 1048576;
@@ -119,8 +114,49 @@ async function addFiles(list) {
     sources.forEach(listFile);
     await prepare();
   } catch (error) {
-    if (token === loading) say('file-status', '读取失败：' + (error.name === 'PasswordException' ? 'PDF 有密码，请先去掉密码。' : error.message), true);
+    if (token === loading) say('file-status', `读取失败。${error.message.replace(/。$/, '')}。`, true);
   }
+}
+
+const typeOf = name => name.match(/\.(\w+)$/)?.[1].toLowerCase().replace('markdown', 'md');
+
+/** 各种文件 → { kind, pages, doc } 或 { kind, pages: [], rows }。live() 为假表示用户已经换了文件。 */
+const READERS = {
+  async pdf(file, live) {
+    const lib = await loadPdfjs();
+    const doc = await lib.getDocument({
+      data: new Uint8Array(await file.arrayBuffer()),
+      cMapUrl: PDFJS + 'cmaps/', cMapPacked: true,
+      standardFontDataUrl: PDFJS + 'standard_fonts/',
+      isEvalSupported: false,
+    }).promise;
+    const list = [];
+    for (let i = 1; i <= doc.numPages && live(); i++) {
+      const page = await doc.getPage(i), viewport = page.getViewport({ scale: 1 });
+      const segments = textSegments((await page.getTextContent()).items, viewport);
+      const chars = segments.reduce((s, x) => s + x.text.replace(/\s/g, '').length, 0);
+      list.push({ page: i, width: viewport.width, height: viewport.height, segments: chars < 20 ? [] : segments, scan: chars < 20 });
+    }
+    return { doc, pages: list, kind: guessKind(file.name, list) };
+  },
+  async pptx(file) {
+    const doc = await openPptx(await file.arrayBuffer());
+    const list = Array.from({ length: doc.numPages }, (_, i) => ({ page: i + 1, width: doc.width, height: doc.height, segments: doc.texts[i] ? [{ text: doc.texts[i] }] : [] }));
+    return { doc, pages: list, kind: 'slides' };
+  },
+  docx: async file => written(file, await readDocx(await file.arrayBuffer())),
+  md: async file => written(file, readMarkdown(decodeText(await file.arrayBuffer()))),
+  txt: async file => written(file, readTxt(decodeText(await file.arrayBuffer()))),
+};
+
+function written(file, { rows, missing, media }) {
+  if (!rows.length) throw new Error('里面没有读到文字');
+  return { pages: [], rows, missing, media, kind: guessRows(file.name, rows) };
+}
+
+function release() {
+  retired.forEach(doc => doc.destroy());
+  retired = [];
 }
 
 let sizeText = '';
@@ -134,19 +170,30 @@ async function prepare() {
   const { signal } = layoutAbort = new AbortController();
   $('start').disabled = true;
   for (const source of sources) {
-    if (source.kind !== 'slides') await readScans(source, signal);
+    if (source.kind !== 'slides' && !source.rows) await readScans(source, signal);
     if (turn !== preparing) return;
-    const guess = source.chosen || source.kind === 'slides' ? source.kind : guessKind(source.file, source.pages); // 扫描件识别出文字后再猜一次
+    const guess = source.chosen || source.rows || source.kind === 'slides' ? source.kind : guessKind(source.file, source.pages); // 扫描件识别出文字后再猜一次
     if (guess !== 'slides') source.kind = guess;
-    source.units = source.kind === 'slides' ? source.pages.map(p => ({ page: p.page, label: `第 ${p.page} 页`, text: p.segments.map(s => s.text).join('\n') })) : cut(source.kind, source.pages);
-    source.units = source.units.map(u => ({ ...u, doc: source.doc, file: source.file, kind: source.kind, image: null }));
+    source.units = source.rows ? cutRows(source.kind, source.rows) : source.kind === 'slides' ? source.pages.map(p => ({ page: p.page, label: `第 ${p.page} 页`, text: p.segments.map(s => s.text).join('\n') })) : cut(source.kind, source.pages);
+    source.units = source.units.map(u => ({ ...u, doc: source.doc, media: source.media, file: source.file, kind: source.kind, image: null }));
     source.refresh();
   }
   pages = sources.flatMap(s => s.units);
   const total = sources.reduce((s, x) => s + x.pages.length, 0);
   const parts = sources.filter(s => s.kind !== 'slides').reduce((s, x) => s + x.units.length, 0);
-  say('file-status', `已读取 ${sources.length} 个文件、${total} 页（${sizeText}）${parts ? `，笔记和试卷切成 ${parts} 个片段` : ''}。${scanReport(sources.filter(s => s.kind !== 'slides'))}`);
+  const missing = sources.filter(s => s.missing).map(s => `${s.file} 有 ${s.missing} 处图片或图表读不到${s.type === 'md' ? '（md 里只有图片的地址）' : ''}，它们重要的话请改传 PDF。`).join('');
+  say('file-status', `已读取 ${sources.length} 个文件${total ? `、${total} 页` : ''}（${sizeText}）${parts ? `，笔记和试卷切成 ${parts} 个片段` : ''}。${scanReport(sources.filter(s => s.kind !== 'slides'))}${missing}`);
   $('start').disabled = !pages.length;
+  warmUp(turn);
+}
+
+/** PPTX 画一页要零点几秒：趁选题量的工夫先逐页画好。换了文件就停。 */
+async function warmUp(turn) {
+  for (const entry of pages) {
+    if (turn !== preparing) return;
+    if (entry.doc?.canvas) await pageImage(entry).catch(() => {});
+    await new Promise(r => setTimeout(r, 30));
+  }
 }
 
 /** 扫描页没有文字层：交后端识别版面，失败或超过上限就按空白行切，并记下原因。 */
@@ -190,11 +237,12 @@ const jpeg = (canvas, quality) => {
   return url;
 };
 
-/** 文件列表的一行：类型可以改，笔记和试卷能预览切线。 */
+/** 文件列表的一行：类型可以改，切出来的片段能预览；PPTX 是重新画的，也能翻看。 */
 function listFile(source) {
   const row = el('div', 'file-row'), select = el('select'), preview = el('details'), view = el('div');
   select.setAttribute('aria-label', `${source.file} 的类型`);
-  for (const [value, name] of Object.entries(KINDS)) select.append(new Option(name, value));
+  const kinds = source.type === 'pptx' ? ['slides'] : source.rows ? ['notes', 'exam'] : Object.keys(KINDS);
+  for (const value of kinds) select.append(new Option(KINDS[value], value));
   select.addEventListener('change', () => {
     source.kind = select.value;
     source.chosen = true;
@@ -208,12 +256,29 @@ function listFile(source) {
   async function draw() {
     if (!preview.open || preview.hidden) return;
     const turn = ++drawing;
+    const count = source.rows ? source.units.length : source.pages.length;
+    at = Math.min(at, count);
+    const bar = el('div', 'answer-bar');
+    const step = (name, to) => {
+      const b = el('button', 'plain', name);
+      b.type = 'button';
+      b.disabled = to < 1 || to > count;
+      b.addEventListener('click', () => { at = to; draw().catch(failed); });
+      return b;
+    };
+    const what = source.rows ? '段' : '页';
+    bar.append(step(`上一${what}`, at - 1), el('span', 'meta', `第 ${at} / ${count} ${what}`), step(`下一${what}`, at + 1));
+    if (source.rows) {
+      const unit = source.units[at - 1], body = await fragment(unit);
+      if (turn === drawing) view.replaceChildren(bar, el('div', 'meta', unit.label), body);
+      return;
+    }
     const canvas = await renderQueue(() => pageCanvas(source.doc, at, 1100));
     if (turn !== drawing) return;
     const ctx = canvas.getContext('2d'), { width, height } = canvas;
     const color = getComputedStyle(row).getPropertyValue('--accent') || '#c33';
     ctx.font = '600 17px sans-serif';
-    source.units.forEach((u, i) => u.pieces.filter(p => p.page === at).forEach(p => {
+    source.units.forEach((u, i) => (u.pieces || []).filter(p => p.page === at).forEach(p => {
       const x = p.x0 * width + 3, y = p.y0 * height + 2, w = (p.x1 - p.x0) * width - 6, h = (p.y1 - p.y0) * height - 4;
       ctx.strokeStyle = ctx.fillStyle = color;
       ctx.lineWidth = 2;
@@ -223,36 +288,43 @@ function listFile(source) {
       ctx.fillStyle = '#fff';
       ctx.fillText(text, x + w - tag + 6, y + 18);
     }));
-    const bar = el('div', 'answer-bar');
-    const step = (name, to) => {
-      const b = el('button', 'plain', name);
-      b.type = 'button';
-      b.disabled = to < 1 || to > source.pages.length;
-      b.addEventListener('click', () => { at = to; draw(); });
-      return b;
-    };
-    bar.append(step('上一页', at - 1), el('span', 'meta', `第 ${at} / ${source.pages.length} 页`), step('下一页', at + 1));
     canvas.setAttribute('role', 'img');
-    canvas.setAttribute('aria-label', `第 ${at} 页的切割位置`);
+    canvas.setAttribute('aria-label', source.type === 'pptx' ? `第 ${at} 页` : `第 ${at} 页的切割位置`);
     view.replaceChildren(bar, canvas);
   }
-  preview.addEventListener('toggle', draw);
+  const failed = error => view.replaceChildren(el('p', 'meta', '预览失败：' + error.message));
+  preview.addEventListener('toggle', () => draw().catch(failed));
   source.refresh = () => {
     select.value = source.kind;
-    preview.hidden = source.kind === 'slides';
-    summary.textContent = `查看切割位置（${source.units.length} 个片段）`;
-    draw();
+    preview.hidden = source.kind === 'slides' && source.type !== 'pptx';
+    summary.textContent = source.type === 'pptx' ? '查看页面（和 PowerPoint 里可能略有出入）' : `查看${source.rows ? '切分结果' : '切割位置'}（${source.units.length} 个片段）`;
+    draw().catch(failed);
   };
   select.value = source.kind;
   preview.hidden = true;
 }
 
 const renderQueue = core.limiter(2);
+/** 出题单位的图片。文字资料只有插图，没有插图时是 null。 */
 function pageImage(entry) {
-  entry.image ||= renderQueue(async () => entry.pieces
+  entry.image ||= renderQueue(async () => entry.figures ? (entry.figures.length ? figureSheet(entry.figures, entry.media, config.imageLongSide) : null) : entry.pieces
     ? cropImage(entry.doc, entry.pieces, config.imageLongSide)
-    : jpeg(await pageCanvas(entry.doc, entry.page, config.imageLongSide), 0.7));
+    : jpeg(await pageCanvas(entry.doc, entry.page, config.imageLongSide), 0.7))
+    .catch(error => { entry.image = null; throw error; }); // 下次再试
   return entry.image;
+}
+
+/** 文字片段的样子：原文加插图。 */
+async function fragment(entry) {
+  const box = rich('fragment', entry.text), src = await pageImage(entry);
+  math(box);
+  if (src) {
+    const image = el('img');
+    image.alt = '这段里的插图';
+    image.src = src;
+    box.append(image);
+  }
+  return box;
 }
 
 // 停止时立刻结束等待
@@ -312,7 +384,10 @@ async function job(body, signal, meter) {
 }
 
 async function pageData(numbers) {
-  return Promise.all(numbers.map(async no => ({ no, image: await pageImage(pages[no - 1]), text: (pages[no - 1].text || '').slice(0, core.MAX_TEXT) })));
+  return Promise.all(numbers.map(async no => {
+    const entry = pages[no - 1], image = await pageImage(entry);
+    return { no, text: (entry.text || '').slice(0, core.MAX_TEXT), ...(image ? { image } : {}), ...(entry.figures ? { figures: true } : {}) };
+  }));
 }
 
 async function generate() {
@@ -409,6 +484,7 @@ async function generate() {
 
 function reset() {
   items = [];
+  release();
   answered.clear();
   $('questions').replaceChildren();
   $('download').disabled = true;
@@ -470,7 +546,8 @@ function show(item) {
     const details = el('details');
     details.append(el('summary', '', title));
     details.addEventListener('toggle', async () => {
-      if (!details.open || details.querySelector('img')) return;
+      if (!details.open || details.children.length > 1) return;
+      if (entry.figures) { details.append(await fragment(entry)); return; }
       const image = el('img');
       image.alt = title;
       image.src = await pageImage(entry);
@@ -509,6 +586,7 @@ function show(item) {
 
 async function init() {
   config = await (await fetch('/assets/practice/config.json', { cache: 'no-store' })).json();
+  if (config.apiBase === 'same-origin') config.apiBase = location.origin; // 开发环境
   $('files').addEventListener('change', e => addFiles(e.target.files));
   const drop = $('drop');
   for (const type of ['dragenter', 'dragover']) drop.addEventListener(type, e => { e.preventDefault(); drop.classList.add('over'); });

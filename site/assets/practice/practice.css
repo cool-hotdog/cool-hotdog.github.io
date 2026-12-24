@@ -41,3 +41,5 @@
 .practice .md-table table{border-collapse:collapse}
 .practice .md-table th,.practice .md-table td{border:1px solid var(--line);padding:5px 12px;text-align:left;vertical-align:top}
 .practice .md-table th{background:var(--panel);font-weight:600}
+.practice .fragment{border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin-top:10px;font-size:14px;overflow-wrap:anywhere}
+.practice .fragment img{display:block;max-width:100%;margin-top:10px}

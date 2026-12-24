@@ -141,6 +141,9 @@ const REVIEW_EXAM = '\n注意：资料是试卷，上面的答案可能有错，
 export const KINDS = ['slides', ...Object.keys(KIND_TEXT)];
 const forKind = (text, kind) => kind in KIND_TEXT
   ? text.replaceAll('课件的页面图片', '资料的片段图片').replaceAll('课件页面图片', '资料片段图片').replaceAll('课件', '资料').replaceAll('页面', '片段').replaceAll('页号', '片段号') : text;
+/** Word、md、txt 的片段是文字，没有页面图片：提示词里不再说“图片”。 */
+export const forText = prompt => prompt.replaceAll('资料的片段图片，每张图片前标了片段号', '资料的片段，每段前标了片段号').replaceAll('资料片段图片', '资料片段').replaceAll('上面的图片是一份', '上面是一份')
+  .replaceAll('其余图片只供理解上下文', '其余片段只供理解上下文').replaceAll('改用相邻的图片', '改用相邻的片段');
 export const imageLabel = (no, kind) => kind in KIND_TEXT ? `【片段 ${no}】` : `【第 ${no} 页】`;
 
 // 同一页再次出题时换个角度，免得撞题
