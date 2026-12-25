@@ -5,8 +5,8 @@
   "name": "cool-hotdog-github-io",
   "main": "worker/index.mjs",
   "compatibility_date": "2026-12-01",
-  "workers_dev": true,
-  "preview_urls": true,
+  "workers_dev": false, // 暂时关停（2026-12-25），恢复时改回 true
+  "preview_urls": false, // 同上
   "build": { "command": "node scripts/build-preview.mjs" },
   "assets": { "directory": ".local/preview" },
   "durable_objects": { "bindings": [{ "name": "PRACTICE", "class_name": "PracticeRoom" }] },

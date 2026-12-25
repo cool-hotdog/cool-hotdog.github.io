@@ -6,6 +6,11 @@ import { statsHead } from '../site/stats.mjs';
 
 const root = path.join(import.meta.dirname, '..'), out = path.join(root, '.local/preview');
 await fs.rm(out, { recursive: true, force: true });
+// 暂时关停（2026-12-25）：开发环境也不生成练习页，只留一个 404 页。恢复时删掉这一段
+await fs.mkdir(out, { recursive: true });
+await fs.writeFile(path.join(out, '404.html'), '<!doctype html><meta charset="utf-8"><title>404</title>404');
+console.log('练习页已关停，未生成页面');
+process.exit(0);
 await fs.cp(path.join(root, 'site/assets'), path.join(out, 'assets'), { recursive: true });
 const file = path.join(out, 'assets/practice/config.json');
 await fs.writeFile(file, JSON.stringify({ ...JSON.parse(await fs.readFile(file, 'utf8')), apiBase: 'same-origin' }));
