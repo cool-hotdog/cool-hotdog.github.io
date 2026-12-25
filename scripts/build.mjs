@@ -5,7 +5,6 @@ import { spawnSync } from 'node:child_process';
 import { root } from './sync-notes.mjs';
 import { render } from '../site/render.mjs';
 import { renderStats, statsHead } from '../site/stats.mjs';
-import { renderPractice } from '../site/practice.mjs';
 
 const dist = path.resolve(process.env.HOMEPAGE_DIST_DIR || path.join(root, 'dist'));
 const content = path.resolve(process.env.HOMEPAGE_CONTENT_DIR || path.join(root, 'content'));
@@ -49,8 +48,7 @@ for (const lang of ['zh', 'en']) {
     await fs.writeFile(path.join(output, 'index.html'), render(lang, page, manifest.notes));
   }
 }
-await fs.mkdir(path.join(dist, 'practice'), { recursive: true });
-await fs.writeFile(path.join(dist, 'practice', 'index.html'), renderPractice());
+// /practice/ 暂时关停（2026-12-25）：不生成页面，访问即 404。恢复时撤销这次提交。
 // Preserve old bookmarks without publishing project details.
 for (const lang of ['zh', 'en']) {
   const target = lang === 'en' ? '/en/' : '/';

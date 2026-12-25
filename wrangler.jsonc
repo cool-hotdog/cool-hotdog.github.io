@@ -4,8 +4,8 @@
   "name": "cool-hotdog-github-io",
   "main": "worker/index.mjs",
   "compatibility_date": "2026-12-01",
-  "workers_dev": true,
-  "preview_urls": true, // 给开发分支用，见 wrangler.preview.jsonc
+  "workers_dev": false, // 暂时关停（2026-12-25），恢复时改回 true
+  "preview_urls": false, // 同上；给开发分支用，见 wrangler.preview.jsonc
   "durable_objects": { "bindings": [{ "name": "PRACTICE", "class_name": "PracticeRoom" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PracticeRoom"] }],
   "vars": { "DAILY_TOKENS": "150000000" },
